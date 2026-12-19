@@ -85,28 +85,7 @@ def _patch_repo_clone(
 
     monkeypatch.setattr(subprocess, "run", fake_clone)
 
-    def fake_explain_project(
-        self,
-        repo_result,
-        analysis,
-        *,
-        file_graph=None,
-        force_refresh=False,
-    ) -> ProjectExplanation:
-        return ProjectExplanation(
-            markdown=(
-                "## A. Project Overview\nA small demo app.\n"
-                "## B. Main Features\nAuthentication helpers.\n"
-            )
-        )
-
-    monkeypatch.setattr(
-        "repository_intelligence.services.project_explainer_service."
-        "ProjectExplainerService.explain_project",
-        fake_explain_project,
-    )
-
-    def fake_explain_onboarding(
+    def fake_explain_guide(
         self,
         repo_result,
         analysis,
@@ -117,14 +96,14 @@ def _patch_repo_clone(
         return ProjectExplanation(
             markdown=(
                 "## 1. What This Project Does\nA small demo app.\n"
-                "## 2. Where to Start\nRead app.py first.\n"
+                "## 6. Where To Start Reading\nRead app.py first.\n"
             )
         )
 
     monkeypatch.setattr(
         "repository_intelligence.services.project_explainer_service."
-        "ProjectExplainerService.explain_onboarding",
-        fake_explain_onboarding,
+        "ProjectExplainerService.explain_guide",
+        fake_explain_guide,
     )
     return seed_repo, db_path
 
@@ -220,13 +199,15 @@ def test_app_runs_phases_2_to_5_end_to_end(
     at.sidebar.text_input[0].input("https://github.com/octocat/sample-app")
     at.sidebar.button[0].click().run()
 
-    # Dashboard: merged overview (explainer + onboarding guide + entry points)
+    # Dashboard: merged Project Guide + Execution Walkthrough (no Entry Points UI)
     assert not at.exception
-    assert any("Project Explainer" in h.value for h in at.subheader)
-    assert any("A. Project Overview" in e.label for e in at.expander)
-    assert any("Onboarding Guide" in h.value for h in at.subheader)
-    assert any("Entry Points" in h.value for h in at.subheader)
-    assert any(b.label == "Regenerate explanation" for b in at.button)
+    subheaders = [h.value for h in at.subheader]
+    assert any("Project Guide" in h for h in subheaders)
+    assert any("Execution Walkthrough" in h for h in subheaders)
+    assert not any("Entry Points" in h for h in subheaders)
+    assert not any("Project Explainer" in h for h in subheaders)
+    assert not any("Onboarding Guide" in h for h in subheaders)
+    assert any("What This Project Does" in e.label for e in at.expander)
     assert any(b.label == "Regenerate guide" for b in at.button)
 
     # Project Architecture: file browser, module diagram, flow tracer

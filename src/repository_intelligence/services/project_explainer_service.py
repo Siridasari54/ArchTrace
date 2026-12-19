@@ -88,6 +88,26 @@ class ProjectExplainerService:
             ),
         )
 
+    def explain_guide(
+        self,
+        repo_result: RepositoryIngestionResult,
+        analysis: RepositoryAnalysisResult,
+        *,
+        file_graph: nx.DiGraph | None = None,
+        force_refresh: bool = False,
+    ) -> ProjectExplanation:
+        """Return a cached or freshly generated merged project guide."""
+        return self._generate(
+            repo_result,
+            analysis,
+            file_graph=file_graph,
+            force_refresh=force_refresh,
+            kind="guide",
+            generate=getattr(
+                self._explainer, "explain_guide", self._explainer.explain
+            ),
+        )
+
     def _generate(
         self,
         repo_result: RepositoryIngestionResult,

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
+import time
 from collections.abc import Sequence
 from typing import Annotated, Any, TypedDict
 
@@ -78,6 +79,7 @@ class RepositoryInvestigationAgent:
     ) -> None:
         self._settings = settings or RepositorySettings()
         self._llm = llm
+        self._structured_output_failed = False
 
     def ask(
         self,
@@ -93,7 +95,8 @@ class RepositoryInvestigationAgent:
 
         llm = self._llm if self._llm is not None else create_groq_llm(self._settings)
         tools = build_repository_tools(context)
-        graph = self._compile_workflow(llm=llm, tools=tools)
+        timings = {"llm_ms": 0.0, "tool_ms": 0.0}
+        graph = self._compile_workflow(llm=llm, tools=tools, timings=timings)
 
         initial_messages: list[BaseMessage] = [
             SystemMessage(
@@ -145,15 +148,25 @@ class RepositoryInvestigationAgent:
             answer=answer,
             steps=steps,
             repository_slug=context.repository_slug,
+            llm_ms=round(timings["llm_ms"], 1),
+            tool_ms=round(timings["tool_ms"], 1),
         )
 
-    def _compile_workflow(self, *, llm: Any, tools: list[BaseTool]):
+    def _compile_workflow(
+        self,
+        *,
+        llm: Any,
+        tools: list[BaseTool],
+        timings: dict[str, float],
+    ):
         """Construct and compile the LangGraph investigation state machine."""
         tools_by_name = {tool_obj.name: tool_obj for tool_obj in tools}
         llm_with_tools = llm.bind_tools(tools)
 
         def investigate_node(state: _AgentState) -> dict[str, Any]:
+            started = time.perf_counter()
             response = llm_with_tools.invoke(state["messages"])
+            timings["llm_ms"] += (time.perf_counter() - started) * 1000
             return {"messages": [response]}
 
         def execute_tools_node(state: _AgentState) -> dict[str, Any]:
@@ -168,6 +181,7 @@ class RepositoryInvestigationAgent:
                 call_id = str(call.get("id", f"call_{len(recorded_steps)}"))
 
                 tool_obj = tools_by_name.get(tool_name)
+                step_started = time.perf_counter()
                 if tool_obj is None:
                     result_text = json.dumps(
                         {"error": f"Unknown tool '{tool_name}'."}
@@ -183,6 +197,8 @@ class RepositoryInvestigationAgent:
                     except Exception as exc:
                         logger.warning("Tool %s failed: %s", tool_name, exc)
                         result_text = json.dumps({"error": str(exc)})
+                step_ms = (time.perf_counter() - step_started) * 1000
+                timings["tool_ms"] += step_ms
 
                 summary = (
                     result_text[:280] + "..."
@@ -194,6 +210,7 @@ class RepositoryInvestigationAgent:
                         "tool_name": tool_name,
                         "arguments": dict(tool_args),
                         "result_summary": summary,
+                        "duration_ms": round(step_ms, 1),
                     }
                 )
                 new_messages.append(
@@ -237,7 +254,10 @@ class RepositoryInvestigationAgent:
                     )
                 ),
             ]
-            structured_answer = self._invoke_structured_answer(llm, prompt_messages)
+            structured_answer = self._invoke_structured_answer(
+                llm, prompt_messages, timings
+            )
+
             return {"final_answer": structured_answer}
 
         workflow = StateGraph(_AgentState)
@@ -265,27 +285,74 @@ class RepositoryInvestigationAgent:
         workflow.add_edge("finalize", END)
         return workflow.compile()
 
-    @staticmethod
     def _invoke_structured_answer(
+        self,
         llm: Any,
         messages: list[BaseMessage],
+        timings: dict[str, float] | None = None,
     ) -> AgentAnswer:
-        """Invoke structured output with safe fallback for non-structured responses."""
-        try:
-            structured_llm = llm.with_structured_output(AgentAnswer)
-            result = structured_llm.invoke(messages)
-            if isinstance(result, AgentAnswer):
-                return result
-            if isinstance(result, dict):
-                return AgentAnswer.model_validate(result)
-        except Exception as exc:
-            logger.warning("Structured output fallback triggered: %s", exc)
+        """Produce the final AgentAnswer, skipping structured output once it fails.
 
-        fallback_msg = llm.invoke(messages)
-        content = getattr(fallback_msg, "content", str(fallback_msg))
+        Groq rejects LangChain's structured-output tool call, so after the
+        first failure we go straight to the plain-LLM fallback and remember
+        the provider limitation for subsequent questions.
+        """
+
+        def _timed(invoke: Any) -> Any:
+            started = time.perf_counter()
+            try:
+                return invoke()
+            finally:
+                if timings is not None:
+                    timings["llm_ms"] += (time.perf_counter() - started) * 1000
+
+        if not self._structured_output_failed:
+            try:
+                structured_llm = llm.with_structured_output(AgentAnswer)
+                result = _timed(lambda: structured_llm.invoke(messages))
+                if isinstance(result, AgentAnswer):
+                    return result
+                if isinstance(result, dict):
+                    return AgentAnswer.model_validate(result)
+            except Exception as exc:
+                logger.warning("Structured output fallback triggered: %s", exc)
+                self._structured_output_failed = True
+
+        try:
+            fallback_msg = _timed(lambda: llm.invoke(messages))
+            content = getattr(fallback_msg, "content", str(fallback_msg))
+            return AgentAnswer(
+                direct_answer=str(content),
+                investigation_summary=(
+                    "Generated via fallback after structured output error."
+                ),
+                evidence=[],
+                limitations=(
+                    "Structured schema formatting failed; showing raw response."
+                ),
+            )
+        except Exception as exc:
+            logger.warning("Plain fallback invoke failed: %s", exc)
+
+        for message in reversed(messages):
+            if isinstance(message, AIMessage):
+                content = getattr(message, "content", "")
+                if isinstance(content, str) and content.strip():
+                    return AgentAnswer(
+                        direct_answer=content.strip(),
+                        investigation_summary=(
+                            "Recovered from the last assistant message after "
+                            "the final answer call failed."
+                        ),
+                        evidence=[],
+                        limitations=(
+                            "The final answer generation failed; showing the "
+                            "last investigation message instead."
+                        ),
+                    )
         return AgentAnswer(
-            direct_answer=str(content),
-            investigation_summary="Generated via fallback after structured output error.",
+            direct_answer="Investigation completed but no answer could be generated.",
+            investigation_summary="All answer-generation attempts failed.",
             evidence=[],
-            limitations="Structured schema formatting failed; showing raw response.",
+            limitations=str(exc),
         )

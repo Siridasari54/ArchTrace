@@ -84,6 +84,28 @@ def test_explain_onboarding_raises_on_empty_response(tmp_path: Path) -> None:
         explainer.explain_onboarding(_evidence(tmp_path))
 
 
+def test_explain_guide_returns_single_merged_guide(tmp_path: Path) -> None:
+    llm = _FakeLLM("## 1. What This Project Does\nA demo app.\n")
+    explainer = ProjectExplainer(RepositorySettings(), llm=llm)
+
+    result = explainer.explain_guide(_evidence(tmp_path))
+
+    assert "What This Project Does" in result
+    prompt = llm.prompts[0]
+    assert "project guide" in prompt
+    assert "exactly once" in prompt
+    payload = json.loads(prompt.split("Repository evidence (JSON):")[1])
+    assert "detected_entry_points" in payload
+    assert "key_functions" in payload
+
+
+def test_explain_guide_raises_on_empty_response(tmp_path: Path) -> None:
+    explainer = ProjectExplainer(RepositorySettings(), llm=_FakeLLM("  "))
+
+    with pytest.raises(ValueError, match="empty"):
+        explainer.explain_guide(_evidence(tmp_path))
+
+
 def test_explain_raises_when_llm_client_cannot_be_created(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

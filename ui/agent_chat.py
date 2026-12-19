@@ -167,6 +167,11 @@ def _render_chat_entry(entry: dict) -> None:
         if entry.get("steps"):
             with st.expander(f"Agent Investigation Steps ({len(entry['steps'])} tool calls)"):
                 st.dataframe(entry["steps"], use_container_width=True, hide_index=True)
+        if entry.get("llm_ms") or entry.get("tool_ms"):
+            st.caption(
+                f"Timing: LLM {_fmt_seconds(entry.get('llm_ms', 0))} · "
+                f"tools {_fmt_seconds(entry.get('tool_ms', 0))}"
+            )
         if entry.get("limitations"):
             st.caption(f"Limitations: {entry['limitations']}")
 
@@ -191,8 +196,16 @@ def _build_assistant_entry(run_result) -> dict:
                 "Tool": step.tool_name,
                 "Arguments": str(step.arguments),
                 "Result Preview": step.result_summary,
+                "Duration (ms)": step.duration_ms,
             }
             for step in run_result.steps
         ],
+        "llm_ms": run_result.llm_ms,
+        "tool_ms": run_result.tool_ms,
         "limitations": run_result.answer.limitations,
     }
+
+
+def _fmt_seconds(ms: float) -> str:
+    """Format a millisecond duration as a short human-readable string."""
+    return f"{ms / 1000:.1f}s" if ms >= 1000 else f"{ms:.0f}ms"

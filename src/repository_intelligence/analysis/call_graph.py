@@ -387,6 +387,7 @@ class CallGraphBuilder:
         *,
         direction: str = "both",
         max_depth: int = 3,
+        max_paths: int = 50,
     ) -> ExecutionFlowResult:
         """Trace multi-level callers and callees safely without infinite loops on cycles."""
         resolved = self.resolve_function_ids(graph, function_identifier)
@@ -411,6 +412,7 @@ class CallGraphBuilder:
                 neighbor_fn=lambda n: sorted(graph.predecessors(n)),
                 max_depth=max_depth,
                 reverse_order=True,
+                max_paths=max_paths,
             )
             related_nodes.update(caller_nodes)
             has_cycles = has_cycles or caller_cycles
@@ -422,6 +424,7 @@ class CallGraphBuilder:
                 neighbor_fn=lambda n: sorted(graph.successors(n)),
                 max_depth=max_depth,
                 reverse_order=False,
+                max_paths=max_paths,
             )
             related_nodes.update(callee_nodes)
             has_cycles = has_cycles or callee_cycles
@@ -444,14 +447,17 @@ class CallGraphBuilder:
         neighbor_fn,
         max_depth: int,
         reverse_order: bool,
+        max_paths: int = 50,
     ) -> tuple[list[tuple[str, ...]], set[str], bool]:
-        """DFS path collector with cycle detection and depth cap."""
+        """DFS path collector with cycle detection, depth cap, and path limit."""
         paths: list[tuple[str, ...]] = []
         visited_nodes: set[str] = {start_id}
         has_cycles = False
 
         def _dfs(current: str, path: list[str], depth: int) -> None:
             nonlocal has_cycles
+            if len(paths) >= max_paths:
+                return
             neighbors = neighbor_fn(current)
             if depth >= max_depth or not neighbors:
                 if len(path) > 1:
@@ -460,6 +466,8 @@ class CallGraphBuilder:
                 return
 
             for nxt in neighbors:
+                if len(paths) >= max_paths:
+                    break
                 visited_nodes.add(nxt)
                 if nxt in path:
                     has_cycles = True

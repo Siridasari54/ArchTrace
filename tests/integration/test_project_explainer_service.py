@@ -118,6 +118,21 @@ def test_onboarding_cached_separately_from_overview(tmp_path: Path) -> None:
     assert explainer.calls == 2
 
 
+def test_project_guide_cached_separately_from_other_kinds(tmp_path: Path) -> None:
+    ingestion, analysis = _fixtures(tmp_path)
+    explainer = _FakeExplainer()
+    service = _service(tmp_path, explainer)
+
+    guide = service.explain_guide(ingestion, analysis)
+    again = service.explain_guide(ingestion, analysis)
+    overview = service.explain_project(ingestion, analysis)
+
+    assert guide.ok and not guide.from_cache
+    assert again.from_cache
+    assert overview.ok and not overview.from_cache
+    assert explainer.calls == 2
+
+
 def test_llm_configuration_error_is_returned_not_raised(tmp_path: Path) -> None:
     ingestion, analysis = _fixtures(tmp_path)
     explainer = _FakeExplainer(

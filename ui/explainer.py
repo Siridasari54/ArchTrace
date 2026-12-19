@@ -1,4 +1,4 @@
-"""Project Explainer & Onboarding Guide subsections (AI, repository-grounded)."""
+"""Project Guide subsection (AI, repository-grounded)."""
 
 from __future__ import annotations
 
@@ -13,8 +13,6 @@ from repository_intelligence import (
     RepositoryIngestionResult,
 )
 from repository_intelligence.explainer.models import ProjectExplanation
-
-from ui.common import get_or_run_analysis
 
 
 def run_cached_generation(
@@ -103,58 +101,27 @@ def get_cached_file_graph(
     return graph
 
 
-def render_project_explainer(
-    code_service: CodeIntelligenceService,
-    dep_service: DependencyService,
-    explainer_service: ProjectExplainerService,
-    repo_result: RepositoryIngestionResult,
-) -> None:
-    """Generate (once per repository state) and render the project explanation."""
-    st.subheader("Project Explainer")
-    st.caption(
-        "An AI-generated overview grounded in this repository's files, "
-        "imports, documentation, and dependency analysis."
-    )
-    slug = repo_result.repository.slug
-    result = run_cached_generation(
-        "project_explanation",
-        "explainer_force_refresh",
-        slug,
-        spinner_text="Generating project explanation...",
-        generate=lambda force: explainer_service.explain_project(
-            repo_result,
-            get_or_run_analysis(code_service, repo_result),
-            file_graph=get_cached_file_graph(dep_service, repo_result),
-            force_refresh=force,
-        ),
-    )
-    render_explanation_result(result)
-    if st.button("Regenerate explanation", key="explainer_regen"):
-        st.session_state["project_explanation"]["result"] = None
-        st.session_state["explainer_force_refresh"] = True
-        st.rerun()
-
-
-def render_onboarding_guide(
+def render_project_guide(
     code_service: CodeIntelligenceService,
     dep_service: DependencyService,
     explainer_service: ProjectExplainerService,
     repo_result: RepositoryIngestionResult,
     analysis: RepositoryAnalysisResult,
 ) -> None:
-    """Generate (once per repository state) and render the onboarding guide."""
-    st.subheader("Onboarding Guide")
+    """Generate (once per repository state) and render the Project Guide."""
+    st.subheader("Project Guide")
     st.caption(
-        "Where to start reading this repository, in what order, and which "
-        "functions matter — grounded in detected entry points and analysis."
+        "An AI-generated guide to this repository — what it does, how it "
+        "works, and where to start reading — grounded in its files, "
+        "imports, documentation, and dependency analysis."
     )
     slug = repo_result.repository.slug
     result = run_cached_generation(
-        "onboarding_guide",
+        "project_guide",
         "guide_force_refresh",
         slug,
-        spinner_text="Generating onboarding guide...",
-        generate=lambda force: explainer_service.explain_onboarding(
+        spinner_text="Generating project guide...",
+        generate=lambda force: explainer_service.explain_guide(
             repo_result,
             analysis,
             file_graph=get_cached_file_graph(dep_service, repo_result),
@@ -163,6 +130,6 @@ def render_onboarding_guide(
     )
     render_explanation_result(result)
     if st.button("Regenerate guide", key="guide_regen"):
-        st.session_state["onboarding_guide"]["result"] = None
+        st.session_state["project_guide"]["result"] = None
         st.session_state["guide_force_refresh"] = True
         st.rerun()

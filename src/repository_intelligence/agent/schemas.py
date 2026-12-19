@@ -28,6 +28,10 @@ class AgentToolStep(BaseModel):
     tool_name: str
     arguments: dict[str, Any] = Field(default_factory=dict)
     result_summary: str
+    duration_ms: float | None = Field(
+        default=None,
+        description="Wall-clock time spent executing this tool call.",
+    )
 
 
 class AgentAnswer(BaseModel):
@@ -55,3 +59,11 @@ class AgentRunResult(BaseModel):
     answer: AgentAnswer
     steps: list[AgentToolStep] = Field(default_factory=list)
     repository_slug: str
+    llm_ms: float = Field(
+        default=0.0,
+        description="Total milliseconds spent in LLM invocations.",
+    )
+    tool_ms: float = Field(
+        default=0.0,
+        description="Total milliseconds spent executing investigation tools.",
+    )

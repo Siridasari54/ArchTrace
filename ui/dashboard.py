@@ -13,11 +13,8 @@ from repository_intelligence import (
 )
 
 from ui.common import get_or_run_analysis, page_header
-from ui.entry_points import render_entry_points
-from ui.explainer import (
-    render_onboarding_guide,
-    render_project_explainer,
-)
+from ui.explainer import render_project_guide
+from ui.walkthrough import render_execution_walkthrough
 
 
 def render_dashboard(
@@ -43,11 +40,7 @@ def render_dashboard(
         f"{repo_result.total_files} Python files collected from the local clone."
     )
     st.divider()
-    render_project_explainer(
-        code_service, dep_service, explainer_service, repo_result
-    )
-    st.divider()
-    render_onboarding_guide(
+    render_project_guide(
         code_service,
         dep_service,
         explainer_service,
@@ -55,4 +48,4 @@ def render_dashboard(
         analysis,
     )
     st.divider()
-    render_entry_points(code_service, repo_result)
+    render_execution_walkthrough(code_service, dep_service, repo_result)
