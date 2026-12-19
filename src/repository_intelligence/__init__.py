@@ -8,6 +8,14 @@ from repository_intelligence.agent.schemas import (
     AgentToolStep,
 )
 from repository_intelligence.config.settings import RepositorySettings
+from repository_intelligence.insights import (
+    FileHotspot,
+    GitHotspotAnalyzer,
+    GitHotspotResult,
+    build_markdown_report,
+    build_module_dependency_graph,
+    module_key,
+)
 from repository_intelligence.core.exceptions import (
     AgentConfigurationError,
     AgentExecutionError,
@@ -46,6 +54,15 @@ from repository_intelligence.core.models import (
     SymbolReference,
     TreeNode,
 )
+from repository_intelligence.explainer import (
+    ImportantFile,
+    KeyFunction,
+    ProjectEvidence,
+    ProjectExplanation,
+    ProjectExplainer,
+    collect_project_evidence,
+    explain_symbol,
+)
 from repository_intelligence.impact.models import (
     AffectedFileItem,
     CallerCompatibilityWarning,
@@ -60,7 +77,11 @@ from repository_intelligence.services.code_intelligence_service import (
     CodeIntelligenceService,
 )
 from repository_intelligence.services.dependency_service import DependencyService
+from repository_intelligence.services.project_explainer_service import (
+    ProjectExplainerService,
+)
 from repository_intelligence.services.repository_service import RepositoryService
+from repository_intelligence.storage.analysis_cache import SQLiteAnalysisCache
 
 __all__ = [
     "AffectedFileItem",
@@ -84,6 +105,7 @@ __all__ = [
     "ExecutionFlowResult",
     "FileContent",
     "FileDependencyInfo",
+    "FileHotspot",
     "FileEncodingError",
     "FileParseResult",
     "FileReadError",
@@ -91,9 +113,13 @@ __all__ = [
     "FunctionCallRelation",
     "FunctionCallSite",
     "FunctionInfo",
+    "GitHotspotAnalyzer",
+    "GitHotspotResult",
     "ImportInfo",
+    "ImportantFile",
     "InvalidRepositoryPathError",
     "InvalidRepositoryURLError",
+    "KeyFunction",
     "MetadataStorageError",
     "RepositoryAlreadyExistsError",
     "RepositoryAnalysisResult",
@@ -103,6 +129,10 @@ __all__ = [
     "RepositoryIngestionResult",
     "RepositoryIntelligenceError",
     "RepositoryInvestigationAgent",
+    "ProjectEvidence",
+    "ProjectExplanation",
+    "ProjectExplainer",
+    "ProjectExplainerService",
     "RepositoryNotFoundError",
     "RepositoryRef",
     "RepositoryService",
@@ -110,8 +140,14 @@ __all__ = [
     "RepositoryTree",
     "RiskAssessment",
     "SignatureChange",
+    "SQLiteAnalysisCache",
     "SymbolMatch",
     "SymbolReference",
     "TestRecommendation",
     "TreeNode",
+    "build_markdown_report",
+    "collect_project_evidence",
+    "explain_symbol",
+    "build_module_dependency_graph",
+    "module_key",
 ]

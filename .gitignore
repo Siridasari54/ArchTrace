@@ -22,7 +22,6 @@ __pycache__/
 
 # Generated repository data
 data/
-# Build artifacts
-*.egg-info/
+
 # Build artifacts
 *.egg-info/
