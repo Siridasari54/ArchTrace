@@ -22,7 +22,6 @@ from repository_intelligence.analysis.app_architecture import (
     is_dev_script_path,
     is_test_path,
 )
-from repository_intelligence.analysis.call_graph import CallGraphBuilder
 from repository_intelligence.analysis.entry_points import (
     EntryPoint,
     EntryPointReport,

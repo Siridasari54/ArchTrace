@@ -8,7 +8,6 @@ import networkx as nx
 
 from repository_intelligence.analysis.ast_parser import PythonASTParser
 from repository_intelligence.analysis.call_graph import CallGraphBuilder
-from repository_intelligence.analysis.graph_visualizer import build_dependency_figure
 from repository_intelligence.core.models import RepositoryAnalysisResult
 from repository_intelligence.storage.sqlite_store import compute_repository_stats
 
@@ -123,14 +122,4 @@ class TestCallGraphBuilder:
             "rec.py::ping (cycle)" in path for path in mutual_flow.callee_paths
         )
 
-    def test_builds_plotly_figures_for_populated_and_empty_graphs(self) -> None:
-        _, graph, _ = _build_call_graph_from_sources(
-            {
-                "a.py": "def f():\n    return g()\n\ndef g():\n    return 1\n",
-            }
-        )
-        fig = build_dependency_figure(graph, title="Call Graph", highlight_node="a.py::f")
-        assert len(fig.data) >= 1
 
-        empty_fig = build_dependency_figure(nx.DiGraph(), title="Empty")
-        assert len(empty_fig.layout.annotations) == 1

@@ -17,7 +17,6 @@ import networkx as nx
 
 from repository_intelligence.analysis.app_architecture import (
     ArchFlow,
-    ArchNode,
     ApplicationArchitecture,
     build_application_architecture,
     is_dev_script_path,
@@ -348,11 +347,6 @@ def _describe(
             "invoked directly by a framework or runtime."
         )
     return " ".join(parts)
-
-
-def workflow_stage_nodes(flow: ArchFlow) -> list[ArchNode]:
-    """Return a flow's stage nodes in diagram order."""
-    return [n for n in flow.nodes if n.kind == "stage"]
 
 
 def developer_utility_entries(

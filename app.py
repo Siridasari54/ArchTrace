@@ -8,7 +8,7 @@ from repository_intelligence import RepositoryIngestionResult
 
 from ui.agent_chat import render_agent_chat
 from ui.code_explorer import render_code_explorer
-from ui.common import connect_repository, page_header
+from ui.common import connect_repository
 from ui.execution_flow import render_execution_flow
 from ui.feature_explorer import render_feature_explorer
 from ui.impact import render_change_impact

@@ -66,7 +66,6 @@ def render_flow_dot(flow: ArchFlow, *, highlight_node_id: str | None = None) -> 
 
     stage_nodes = [n for n in flow.nodes if n.kind == "stage" and n.module]
     modules = _ordered_modules(stage_nodes)
-    module_of = {n.node_id: n.module for n in stage_nodes}
 
     # Emit stage nodes grouped into per-module clusters.
     emitted: set[str] = set()

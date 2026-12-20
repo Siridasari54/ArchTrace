@@ -24,7 +24,6 @@ from repository_intelligence.analysis.workflows import (
     AppWorkflow,
     build_app_workflows,
     developer_utility_entries,
-    parse_langgraph_topology,
 )
 
 from ui.common import (
@@ -446,12 +445,6 @@ def _render_call_trace(dep_service, call_graph, call_sites, entry_report) -> Non
         st.info("No functions available in the call graph.")
         return
 
-    preset = st.session_state.get("flow_target_fn")
-    if preset not in func_nodes:
-        st.session_state.pop("flow_target_fn", None)
-        preset = None
-    default_index = func_nodes.index(preset) if preset else 0
-
     def _label(node_id: str) -> str:
         return format_node_label(call_graph, node_id)
 
@@ -459,7 +452,7 @@ def _render_call_trace(dep_service, call_graph, call_sites, entry_report) -> Non
         "Function to trace",
         options=func_nodes,
         format_func=_label,
-        index=default_index,
+        index=0,
         key="flow_target_fn",
     )
     max_depth = st.slider(

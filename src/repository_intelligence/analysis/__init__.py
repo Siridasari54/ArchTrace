@@ -6,7 +6,6 @@ from repository_intelligence.analysis.dependency_graph import (
     FileDependencyGraphBuilder,
     resolve_internal_import,
 )
-from repository_intelligence.analysis.graph_visualizer import build_dependency_figure
 from repository_intelligence.analysis.reference_finder import ReferenceFinder
 
 __all__ = [
@@ -14,6 +13,5 @@ __all__ = [
     "FileDependencyGraphBuilder",
     "PythonASTParser",
     "ReferenceFinder",
-    "build_dependency_figure",
     "resolve_internal_import",
 ]

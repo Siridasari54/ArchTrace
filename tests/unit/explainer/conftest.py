@@ -6,7 +6,6 @@ from pathlib import Path
 
 from repository_intelligence.config.settings import RepositorySettings
 from repository_intelligence.core.models import (
-    CollectedFile,
     RepositoryIngestionResult,
     RepositoryRef,
     RepositoryTree,

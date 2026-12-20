@@ -4,8 +4,6 @@ from __future__ import annotations
 
 from pathlib import Path
 
-import pytest
-
 from repository_intelligence.analysis.app_architecture import (
     is_test_path,
     build_application_architecture,
@@ -14,9 +12,6 @@ from repository_intelligence.analysis.app_architecture import (
 from repository_intelligence.analysis.architecture_dot import render_flow_dot
 from repository_intelligence.analysis.entry_points import detect_entry_points
 from repository_intelligence.config.settings import RepositorySettings
-from repository_intelligence.services.code_intelligence_service import (
-    CodeIntelligenceService,
-)
 from repository_intelligence.services.dependency_service import DependencyService
 
 from tests.unit.explainer.conftest import build_analysis, build_ingestion_result

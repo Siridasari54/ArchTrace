@@ -11,7 +11,6 @@ from repository_intelligence.config.settings import RepositorySettings
 from repository_intelligence.core.models import (
     RepositoryAnalysisResult,
     SymbolMatch,
-    SymbolReference,
 )
 from repository_intelligence.ingestion.file_reader import SafeFileReader
 from repository_intelligence.services.code_intelligence_service import (

@@ -61,56 +61,6 @@ def iter_symbol_matches(
     return matches
 
 
-def render_search_results(
-    code_service: CodeIntelligenceService,
-    dep_service: DependencyService,
-    repo_result: RepositoryIngestionResult,
-    query: str,
-) -> None:
-    """Search stored symbols by name and allow inspecting a match."""
-    matches = code_service.search_symbols(repo_result.repository.slug, query)
-    if not matches:
-        st.info(f"No symbols matching `{query.strip()}` were found.")
-        return
-
-    st.caption(f"Found {len(matches)} matching symbol(s).")
-    st.dataframe(
-        [
-            {
-                "Type": match.symbol_type,
-                "Name": match.name,
-                "Class": match.class_name or "—",
-                "File": match.file_path,
-                "Lines": f"{match.start_line}-{match.end_line}",
-            }
-            for match in matches
-        ],
-        use_container_width=True,
-        hide_index=True,
-    )
-
-    options = {
-        f"{m.name} ({m.file_path}:{m.start_line})": m for m in matches
-    }
-    selected = st.selectbox(
-        "Inspect a match",
-        options=list(options),
-        key="inspect_search_match",
-    )
-    match = options[selected]
-    st.markdown(f"**{match.signature or match.name}**")
-    st.caption(f"Location: `{match.file_path}:{match.start_line}-{match.end_line}`")
-    render_reference_panel(
-        code_service,
-        repo_result,
-        match.name,
-        key_prefix="search_refs",
-    )
-    render_symbol_explanation(
-        code_service, dep_service, repo_result, match, key_prefix="search_explain"
-    )
-
-
 def render_reference_panel(
     code_service: CodeIntelligenceService,
     repo_result: RepositoryIngestionResult,

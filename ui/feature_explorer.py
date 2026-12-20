@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import streamlit as st
-
 from repository_intelligence import (
     CodeIntelligenceService,
     DependencyService,

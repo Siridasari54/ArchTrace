@@ -264,7 +264,7 @@ def _render_module_responsibilities(
         with st.expander(title, expanded=len(sections) <= 3):
             st.markdown(body)
             if matched_file and st.button(
-                f"Browse files in Code Explorer", key=f"mod_open_{title}"
+                "Browse files in Code Explorer", key=f"mod_open_{title}"
             ):
                 open_in_code_explorer(matched_file)
 

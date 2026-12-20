@@ -18,7 +18,7 @@ from ui.analysis_inspect import (
     render_reference_panel,
     render_symbol_explanation,
 )
-from ui.common import get_or_build_graphs, get_or_run_analysis
+from ui.common import get_or_build_graphs
 
 
 def render_repository_browser(
