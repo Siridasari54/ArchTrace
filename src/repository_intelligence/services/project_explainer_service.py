@@ -1,0 +1,314 @@
+"""Orchestration service for the AI Project Explainer with fingerprint caching."""
+
+from __future__ import annotations
+
+import logging
+import os
+from collections.abc import Callable
+from pathlib import Path, PurePosixPath
+
+import networkx as nx
+
+from repository_intelligence.config.settings import RepositorySettings
+from repository_intelligence.core.exceptions import AgentConfigurationError
+from repository_intelligence.analysis.entry_points import EntryPointReport
+from repository_intelligence.core.models import (
+    CollectedFile,
+    FunctionCallSite,
+    RepositoryAnalysisResult,
+    RepositoryIngestionResult,
+)
+from repository_intelligence.agent.citations import sanitize_answer_text
+from repository_intelligence.analysis.user_features import (
+    discover_user_features,
+)
+from repository_intelligence.explainer.evidence import (
+    collect_module_evidence,
+    collect_project_evidence,
+)
+from repository_intelligence.explainer.explainer import ProjectExplainer
+from repository_intelligence.explainer.models import (
+    ProjectExplanation,
+)
+from repository_intelligence.insights.architecture import choose_module_key_fn
+from repository_intelligence.ingestion.file_collector import FileCollector
+from repository_intelligence.ingestion.file_reader import SafeFileReader
+from repository_intelligence.storage.analysis_cache import (
+    compute_analysis_fingerprint,
+)
+from repository_intelligence.storage.explanation_store import (
+    SQLiteExplanationStore,
+)
+
+logger = logging.getLogger(__name__)
+
+
+def _resolve_cited_path(
+    cited: str,
+    all_paths: set[str],
+    by_name: dict[str, list[str]],
+) -> str | None:
+    """Resolve a cited path to a real repo-relative path, or None."""
+    rel = cited.replace("\\", "/").lstrip("./")
+    if rel in all_paths:
+        return rel
+    name = PurePosixPath(rel).name
+    candidates = by_name.get(name, [])
+    if len(candidates) == 1:
+        return candidates[0]
+    suffix = [p for p in all_paths if p.endswith("/" + rel)]
+    if len(suffix) == 1:
+        return suffix[0]
+    return None
+
+
+class ProjectExplainerService:
+    """Coordinate evidence collection, LLM explanation, and result caching."""
+
+    def __init__(
+        self,
+        settings: RepositorySettings | None = None,
+        *,
+        file_collector: FileCollector | None = None,
+        explainer: ProjectExplainer | None = None,
+        explanation_store: SQLiteExplanationStore | None = None,
+    ) -> None:
+        self._settings = settings or RepositorySettings()
+        self._file_collector = file_collector or FileCollector(self._settings)
+        self._explainer = explainer or ProjectExplainer(self._settings)
+        self._store = explanation_store or SQLiteExplanationStore(
+            self._settings.metadata_db_path
+        )
+
+    def explain_project(
+        self,
+        repo_result: RepositoryIngestionResult,
+        analysis: RepositoryAnalysisResult,
+        *,
+        file_graph: nx.DiGraph | None = None,
+        force_refresh: bool = False,
+    ) -> ProjectExplanation:
+        """Return a cached or freshly generated project overview explanation."""
+        return self._generate(
+            repo_result,
+            analysis,
+            file_graph=file_graph,
+            force_refresh=force_refresh,
+            kind="overview",
+            generate=self._explainer.explain,
+            evidence=collect_project_evidence(
+                repo_result,
+                analysis,
+                settings=self._settings,
+                file_graph=file_graph,
+            ),
+        )
+
+    def explain_onboarding(
+        self,
+        repo_result: RepositoryIngestionResult,
+        analysis: RepositoryAnalysisResult,
+        *,
+        file_graph: nx.DiGraph | None = None,
+        force_refresh: bool = False,
+    ) -> ProjectExplanation:
+        """Return a cached or freshly generated onboarding guide."""
+        return self._generate(
+            repo_result,
+            analysis,
+            file_graph=file_graph,
+            force_refresh=force_refresh,
+            kind="onboarding",
+            generate=getattr(
+                self._explainer, "explain_onboarding", self._explainer.explain
+            ),
+            evidence=collect_project_evidence(
+                repo_result,
+                analysis,
+                settings=self._settings,
+                file_graph=file_graph,
+            ),
+        )
+
+    def explain_guide(
+        self,
+        repo_result: RepositoryIngestionResult,
+        analysis: RepositoryAnalysisResult,
+        *,
+        file_graph: nx.DiGraph | None = None,
+        call_graph: nx.DiGraph | None = None,
+        force_refresh: bool = False,
+    ) -> ProjectExplanation:
+        """Return a cached or freshly generated merged project guide."""
+        return self._generate(
+            repo_result,
+            analysis,
+            file_graph=file_graph,
+            force_refresh=force_refresh,
+            kind="guide",
+            generate=getattr(
+                self._explainer, "explain_guide", self._explainer.explain
+            ),
+            evidence=collect_project_evidence(
+                repo_result,
+                analysis,
+                settings=self._settings,
+                file_graph=file_graph,
+                call_graph=call_graph,
+            ),
+        )
+
+    def explain_module_responsibilities(
+        self,
+        repo_result: RepositoryIngestionResult,
+        analysis: RepositoryAnalysisResult,
+        *,
+        file_graph: nx.DiGraph | None = None,
+        call_graph: nx.DiGraph | None = None,
+        call_sites: list[FunctionCallSite] | tuple[FunctionCallSite, ...] = (),
+        entry_report: EntryPointReport | None = None,
+        force_refresh: bool = False,
+    ) -> ProjectExplanation:
+        """Return cached or freshly generated per-module responsibility text."""
+        file_paths = (
+            [str(n) for n in file_graph.nodes()]
+            if file_graph is not None and file_graph.number_of_nodes()
+            else [p.file_path for p in analysis.files]
+        )
+        key_fn = choose_module_key_fn(file_paths)
+        modules = collect_module_evidence(
+            analysis,
+            key_fn=key_fn,
+            call_graph=call_graph,
+            call_sites=call_sites,
+            entry_report=entry_report,
+        )
+        return self._generate(
+            repo_result,
+            analysis,
+            file_graph=file_graph,
+            force_refresh=force_refresh,
+            kind="modules",
+            generate=self._explainer.explain_modules,
+            evidence=modules,
+        )
+
+    def explain_user_features(
+        self,
+        repo_result: RepositoryIngestionResult,
+        analysis: RepositoryAnalysisResult,
+        *,
+        call_graph: nx.DiGraph | None = None,
+        call_sites: list[FunctionCallSite] | tuple[FunctionCallSite, ...] = (),
+        entry_report: EntryPointReport | None = None,
+        force_refresh: bool = False,
+    ) -> ProjectExplanation:
+        """Return cached or freshly generated user-facing feature text."""
+        if call_graph is None or entry_report is None:
+            return ProjectExplanation(error="Feature discovery requires analysis graphs.")
+        features = discover_user_features(
+            repo_result,
+            analysis,
+            call_graph=call_graph,
+            call_sites=call_sites,
+            entry_report=entry_report,
+        )
+        return self._generate(
+            repo_result,
+            analysis,
+            file_graph=None,
+            force_refresh=force_refresh,
+            kind="features",
+            generate=self._explainer.explain_user_features,
+            evidence=features,
+        )
+
+    def _generate(
+        self,
+        repo_result: RepositoryIngestionResult,
+        analysis: RepositoryAnalysisResult,
+        *,
+        file_graph: nx.DiGraph | None,
+        force_refresh: bool,
+        kind: str,
+        generate: Callable[[object], str],
+        evidence: object,
+    ) -> ProjectExplanation:
+        """Shared cache-check → evidence → LLM → store pipeline."""
+        root = Path(repo_result.local_path).resolve()
+        collected = self._collect_files(root)
+        fingerprint = compute_analysis_fingerprint(root, collected)
+        slug = repo_result.repository.slug
+
+        if not force_refresh:
+            cached = self._store.get(slug, fingerprint, kind=kind)
+            if cached is not None:
+                logger.info("Reusing cached %s for %s", kind, slug)
+                return ProjectExplanation(
+                    markdown=self._verify_citations(cached, root),
+                    from_cache=True,
+                )
+
+        try:
+            markdown = generate(evidence)
+        except AgentConfigurationError as exc:
+            return ProjectExplanation(error=str(exc))
+        except Exception as exc:
+            logger.warning("%s generation failed: %s", kind, exc)
+            return ProjectExplanation(error=f"Generation failed: {exc}")
+
+        markdown = self._verify_citations(markdown, root)
+        self._store.save(slug, fingerprint, markdown, kind=kind)
+        return ProjectExplanation(markdown=markdown)
+
+    def _verify_citations(self, markdown: str, root: Path) -> str:
+        """Mark ``file:line`` citations that cannot be verified in the repo.
+
+        Resolves citations against every file in the repository (including
+        non-Python manifests), so a bare ``graph.py`` still verifies when it
+        is the only file with that name. Unverifiable citations are marked
+        ``(unverified)`` — never presented as verified sources.
+        """
+        all_paths, by_name = self._repo_file_index(root)
+        reader = SafeFileReader(self._settings)
+        counts: dict[str, int | None] = {}
+
+        def line_count(cited: str) -> int | None:
+            rel = _resolve_cited_path(cited, all_paths, by_name)
+            if rel is None or rel not in counts:
+                try:
+                    counts[rel or cited] = (
+                        reader.read_file(root, rel).line_count
+                        if rel is not None
+                        else None
+                    )
+                except Exception:  # noqa: BLE001 - unverifiable citation
+                    counts[rel or cited] = None
+            return counts[rel or cited]
+
+        cleaned, _, _ = sanitize_answer_text(
+            markdown, line_count=line_count, tidy_whitespace=False
+        )
+        if markdown.endswith("\n") and not cleaned.endswith("\n"):
+            cleaned += "\n"
+        return cleaned
+
+    def _repo_file_index(self, root: Path) -> tuple[set[str], dict[str, list[str]]]:
+        """Index every repository file path for citation resolution."""
+        all_paths: set[str] = set()
+        by_name: dict[str, list[str]] = {}
+        ignored = self._settings.ignored_dirs
+        for dirpath, dirnames, filenames in os.walk(root):
+            dirnames[:] = [
+                d for d in dirnames if d not in ignored and not d.startswith(".")
+            ]
+            rel_dir = Path(dirpath).relative_to(root)
+            for name in filenames:
+                rel = (rel_dir / name).as_posix() if str(rel_dir) != "." else name
+                all_paths.add(rel)
+                by_name.setdefault(name, []).append(rel)
+        return all_paths, by_name
+
+    def _collect_files(self, root: Path) -> list[CollectedFile]:
+        """Collect repository files for fingerprint computation."""
+        return self._file_collector.collect(root)

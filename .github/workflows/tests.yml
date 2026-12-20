@@ -1,0 +1,54 @@
+name: Tests
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.11", "3.12"]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Install package and test dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+
+      - name: Run test suite
+        run: python -m pytest -q
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build Docker image
+        run: docker build -t repomind:ci .
+
+      - name: Start container and check health endpoint
+        run: |
+          docker run -d --name repomind-ci -p 8501:8501 repomind:ci
+          for i in $(seq 1 30); do
+            if curl -fsS http://localhost:8501/_stcore/healthz > /dev/null 2>&1; then
+              echo "Application is healthy"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "Application failed to become healthy"
+          docker logs repomind-ci
+          exit 1
+
+      - name: Verify SQLite data directory is writable in container
+        run: |
+          docker exec repomind-ci python -c "import os; os.makedirs('/app/data', exist_ok=True); open('/app/data/.write-test','w').close()"

@@ -1,0 +1,31 @@
+.git
+.github
+.venv
+venv
+__pycache__
+**/__pycache__
+.pytest_cache
+.mypy_cache
+.ruff_cache
+*.egg-info
+
+# Secrets and local environment — never bake into the image
+.env
+.env.*
+
+# Local data: cloned repos and SQLite DB are provided via volumes
+/data
+*.db
+
+# Evaluation artifacts and reports
+eval_*.md
+evaluation/results
+
+# Tests are not needed in the production image
+tests
+
+# Editor / OS noise
+.idea
+.vscode
+.DS_Store
+Thumbs.db

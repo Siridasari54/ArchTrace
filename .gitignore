@@ -1,0 +1,31 @@
+
+# Python
+__pycache__/
+*.py[cod]
+
+# Virtual environments
+.venv/
+.venv-1/
+
+# Environment variables
+.env
+.env.*
+!.env.example
+
+# Testing and tooling
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Logs
+*.log
+
+# Generated repository data
+data/
+
+# Evaluation reports
+eval_*.md
+evaluation/results/
+
+# Build artifacts
+*.egg-info/
