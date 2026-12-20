@@ -12,13 +12,42 @@ from repository_intelligence.impact.models import GitDiffEntry, GitDiffReport
 from repository_intelligence.ingestion.file_reader import SafeFileReader
 
 
+def list_git_commits(
+    repo_path: Path | str,
+    *,
+    limit: int = 15,
+) -> list[tuple[str, str, str, str]]:
+    """Return recent commits as ``(sha, short_sha, date, subject)`` tuples."""
+    root = Path(repo_path).resolve()
+    if not (root / ".git").exists() or shutil.which("git") is None:
+        return []
+    proc = run_git(
+        root,
+        "log",
+        f"--max-count={max(1, limit)}",
+        "--date=short",
+        "--pretty=format:%H|%h|%ad|%s",
+        timeout=15,
+    )
+    if proc.returncode != 0 or not proc.stdout.strip():
+        return []
+    commits: list[tuple[str, str, str, str]] = []
+    for line in proc.stdout.splitlines():
+        parts = line.split("|", 3)
+        if len(parts) == 4:
+            commits.append((parts[0], parts[1], parts[2], parts[3].strip()))
+    return commits
+
+
 def detect_git_changes(
     repo_path: Path | str,
     *,
     settings: RepositorySettings | None = None,
     file_reader: SafeFileReader | None = None,
+    base_ref: str | None = None,
+    head_ref: str | None = None,
 ) -> GitDiffReport:
-    """Identify changed Python files via Git diff against HEAD or HEAD~1."""
+    """Identify changed Python files via Git diff (explicit refs, working tree, or HEAD~1)."""
     cfg = settings or RepositorySettings()
     reader = file_reader or SafeFileReader(cfg)
     root = Path(repo_path).resolve()
@@ -28,8 +57,8 @@ def detect_git_changes(
             baseline_source="no_git_baseline",
             entries=(),
             note=(
-                "No Git metadata or git executable found. Select files/functions "
-                "manually or provide a baseline version to compare."
+                "No Git metadata or git executable found. Paste a unified diff "
+                "or select files/functions manually."
             ),
         )
 
@@ -38,6 +67,34 @@ def detect_git_changes(
             baseline_source="no_git_baseline",
             entries=(),
             note="Repository has no commits (HEAD not found).",
+        )
+
+    if base_ref:
+        clean_base = base_ref.strip()
+        clean_head = (head_ref or "HEAD").strip()
+        if not _git_ref_exists(root, clean_base):
+            return GitDiffReport(
+                baseline_source="git_ref_range",
+                entries=(),
+                note=f"Base ref '{clean_base}' not found in local clone.",
+            )
+        if not _git_ref_exists(root, clean_head):
+            return GitDiffReport(
+                baseline_source="git_ref_range",
+                entries=(),
+                note=f"Head ref '{clean_head}' not found in local clone.",
+            )
+        range_entries = _collect_commit_diff_changes(
+            root, cfg, reader, base_ref=clean_base, head_ref=clean_head
+        )
+        note = (
+            f"Compared `{clean_base}` → `{clean_head}` "
+            f"({len(range_entries)} Python file(s) changed)."
+        )
+        return GitDiffReport(
+            baseline_source="git_ref_range",
+            entries=tuple(range_entries),
+            note=note,
         )
 
     working_entries = _collect_working_tree_changes(root, cfg, reader)
@@ -54,7 +111,7 @@ def detect_git_changes(
             return GitDiffReport(
                 baseline_source="git_last_commit",
                 entries=tuple(commit_entries),
-                note="Working tree is clean; compared HEAD against HEAD~1.",
+                note="Working tree is clean; compared HEAD~1 → HEAD.",
             )
         return GitDiffReport(
             baseline_source="git_last_commit",
@@ -66,8 +123,8 @@ def detect_git_changes(
         baseline_source="single_commit_shallow",
         entries=(),
         note=(
-            "Working tree is clean and repository has only one commit (e.g. shallow clone). "
-            "Select a file/function below or compare against a baseline snippet."
+            "Working tree is clean and repository has only one commit (shallow clone). "
+            "Paste a unified PR diff or select files/functions manually."
         ),
     )
 
@@ -141,8 +198,11 @@ def _collect_commit_diff_changes(
     repo_root: Path,
     settings: RepositorySettings,
     reader: SafeFileReader,
+    *,
+    base_ref: str = "HEAD~1",
+    head_ref: str = "HEAD",
 ) -> list[GitDiffEntry]:
-    proc = run_git(repo_root, "diff", "--name-status", "HEAD~1", "HEAD")
+    proc = run_git(repo_root, "diff", "--name-status", base_ref, head_ref)
     if proc.returncode != 0 or not proc.stdout.strip():
         return []
 
@@ -159,17 +219,17 @@ def _collect_commit_diff_changes(
         if code.startswith("A"):
             status = "added"
             old_content = None
-            new_content = _git_show_file(repo_root, "HEAD", rel_path) or _safe_read_working_file(
+            new_content = _git_show_file(repo_root, head_ref, rel_path) or _safe_read_working_file(
                 reader, repo_root, rel_path
             )
         elif code.startswith("D"):
             status = "deleted"
-            old_content = _git_show_file(repo_root, "HEAD~1", rel_path)
+            old_content = _git_show_file(repo_root, base_ref, rel_path)
             new_content = None
         else:
             status = "modified"
-            old_content = _git_show_file(repo_root, "HEAD~1", rel_path)
-            new_content = _git_show_file(repo_root, "HEAD", rel_path) or _safe_read_working_file(
+            old_content = _git_show_file(repo_root, base_ref, rel_path)
+            new_content = _git_show_file(repo_root, head_ref, rel_path) or _safe_read_working_file(
                 reader, repo_root, rel_path
             )
 
@@ -183,6 +243,159 @@ def _collect_commit_diff_changes(
         )
     entries.sort(key=lambda item: item.file_path)
     return entries
+
+
+def parse_unified_diff(
+    diff_text: str,
+    repo_path: Path | str,
+    *,
+    settings: RepositorySettings | None = None,
+    file_reader: SafeFileReader | None = None,
+) -> GitDiffReport:
+    """Apply a pasted unified PR/git diff in memory against repo files (no repo mutation)."""
+    cfg = settings or RepositorySettings()
+    reader = file_reader or SafeFileReader(cfg)
+    root = Path(repo_path).resolve()
+
+    if not diff_text or not diff_text.strip():
+        return GitDiffReport(
+            baseline_source="unified_diff",
+            entries=(),
+            note="Paste a unified diff (from `git diff` or a GitHub PR `.diff`) to analyze.",
+        )
+
+    import re
+
+    hunk_re = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@")
+    chunks: list[tuple[str, str, list[list[str]]]] = []
+    cur_old = ""
+    cur_new = ""
+    cur_hunks: list[list[str]] = []
+    cur_hunk: list[str] | None = None
+
+    def _flush() -> None:
+        nonlocal cur_old, cur_new, cur_hunks, cur_hunk
+        if cur_hunk is not None:
+            cur_hunks.append(cur_hunk)
+            cur_hunk = None
+        if cur_old or cur_new:
+            chunks.append((cur_old, cur_new, cur_hunks))
+        cur_old, cur_new, cur_hunks = "", "", []
+
+    for line in diff_text.splitlines():
+        if line.startswith("diff --git "):
+            _flush()
+            continue
+        if line.startswith("--- "):
+            cur_old = line[4:].strip().removeprefix("a/")
+            continue
+        if line.startswith("+++ "):
+            cur_new = line[4:].strip().removeprefix("b/")
+            continue
+        if hunk_re.match(line):
+            if cur_hunk is not None:
+                cur_hunks.append(cur_hunk)
+            cur_hunk = [line]
+            continue
+        if cur_hunk is not None and (
+            line.startswith((" ", "+", "-", "\\")) or line == ""
+        ):
+            cur_hunk.append(line)
+    _flush()
+
+    entries: list[GitDiffEntry] = []
+    for old_path, new_path, hunks in chunks:
+        if new_path == "/dev/null":
+            rel_path = old_path.replace("\\", "/")
+            status = "deleted"
+        elif old_path == "/dev/null":
+            rel_path = new_path.replace("\\", "/")
+            status = "added"
+        else:
+            rel_path = (new_path or old_path).replace("\\", "/")
+            status = "modified"
+        if not rel_path or not _is_supported_python_path(rel_path, cfg):
+            continue
+
+        base_src = None if status == "added" else _safe_read_working_file(reader, root, rel_path)
+        if status == "deleted":
+            entries.append(
+                GitDiffEntry(file_path=rel_path, status="deleted", old_content=base_src, new_content=None)
+            )
+            continue
+        if status == "added":
+            added_lines = [
+                h_line[1:]
+                for hunk in hunks
+                for h_line in hunk[1:]
+                if h_line.startswith("+")
+            ]
+            entries.append(
+                GitDiffEntry(
+                    file_path=rel_path,
+                    status="added",
+                    old_content=None,
+                    new_content="\n".join(added_lines) + ("\n" if added_lines else ""),
+                )
+            )
+            continue
+        if base_src is None:
+            continue
+        patched = _apply_hunks_in_memory(base_src, hunks, hunk_re)
+        entries.append(
+            GitDiffEntry(
+                file_path=rel_path,
+                status="modified",
+                old_content=base_src,
+                new_content=patched,
+            )
+        )
+
+    entries.sort(key=lambda item: item.file_path)
+    note = (
+        f"Parsed unified diff: {len(entries)} Python file(s) matched in repository."
+        if entries
+        else "No supported Python file changes found in the pasted unified diff."
+    )
+    return GitDiffReport(
+        baseline_source="unified_diff",
+        entries=tuple(entries),
+        note=note,
+    )
+
+
+def _apply_hunks_in_memory(
+    base_source: str,
+    hunks: list[list[str]],
+    hunk_re,
+) -> str:
+    """Best-effort in-memory unified hunk application without touching disk."""
+    lines = base_source.splitlines()
+    offset = 0
+    for hunk in hunks:
+        if not hunk:
+            continue
+        m = hunk_re.match(hunk[0])
+        if not m:
+            continue
+        old_start = max(0, int(m.group(1)) - 1 + offset)
+        new_chunk: list[str] = []
+        consumed = 0
+        for h_line in hunk[1:]:
+            if h_line.startswith("+"):
+                new_chunk.append(h_line[1:])
+            elif h_line.startswith("-"):
+                consumed += 1
+            elif h_line.startswith(" "):
+                new_chunk.append(h_line[1:])
+                consumed += 1
+            elif h_line == "":
+                new_chunk.append("")
+                consumed += 1
+        end = min(len(lines), old_start + consumed)
+        lines[old_start:end] = new_chunk
+        offset += len(new_chunk) - (end - old_start)
+    return "\n".join(lines) + ("\n" if base_source.endswith("\n") else "")
 
 
 def _safe_read_working_file(

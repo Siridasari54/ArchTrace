@@ -23,5 +23,9 @@ __pycache__/
 # Generated repository data
 data/
 
+# Evaluation reports
+eval_*.md
+evaluation/results/
+
 # Build artifacts
 *.egg-info/

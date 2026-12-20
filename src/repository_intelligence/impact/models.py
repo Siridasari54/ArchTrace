@@ -59,6 +59,7 @@ class CallerCompatibilityWarning:
     call_line: int
     callee_name: str
     reason: str
+    verified: bool = True
 
 
 @dataclass(frozen=True, slots=True)

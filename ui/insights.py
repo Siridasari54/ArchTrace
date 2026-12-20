@@ -1,40 +1,13 @@
-"""Reusable insight panels: module architecture diagram and change hotspots."""
+"""Reusable insight panels: change hotspots."""
 
 from __future__ import annotations
 
 import plotly.graph_objects as go
 import streamlit as st
 
-from repository_intelligence import (
-    CodeIntelligenceService,
-    DependencyService,
-    RepositoryIngestionResult,
-    build_module_dependency_graph,
-)
-from repository_intelligence.analysis.graph_visualizer import build_dependency_figure
+from repository_intelligence import RepositoryIngestionResult
 
-from ui.common import get_hotspot_analyzer, get_or_build_graphs
-
-
-def render_module_architecture(
-    code_service: CodeIntelligenceService,
-    dep_service: DependencyService,
-    repo_result: RepositoryIngestionResult,
-) -> None:
-    """Render a simple module-level diagram of how packages connect."""
-    _, file_graph, _, _ = get_or_build_graphs(code_service, dep_service, repo_result)
-    module_graph = build_module_dependency_graph(file_graph)
-
-    st.caption(
-        "Each box is a top-level folder or package. An arrow from A to B means "
-        "files in A import files in B — i.e., A depends on B."
-    )
-    fig = build_dependency_figure(
-        module_graph,
-        title="How the modules connect",
-        empty_message="No inter-module dependencies detected.",
-    )
-    st.plotly_chart(fig, use_container_width=True)
+from ui.common import get_hotspot_analyzer
 
 
 def render_hotspots_panel(repo_result: RepositoryIngestionResult) -> None:
@@ -59,6 +32,15 @@ def render_hotspots_panel(repo_result: RepositoryIngestionResult) -> None:
 
     if not result.hotspots:
         st.info(result.note or "No hotspot data available.")
+        if st.button("Load deeper Git history (up to 500 commits)", key="hotspots_deepen_btn"):
+            with st.spinner("Fetching deeper Git history..."):
+                result = get_hotspot_analyzer().analyze(repo_result.local_path, deepen=True)
+            st.session_state["hotspots_result"] = {
+                "slug": slug,
+                "path": path,
+                "result": result,
+            }
+            st.rerun()
         return
 
     top = result.hotspots[:5]

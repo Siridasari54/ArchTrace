@@ -10,17 +10,50 @@ from repository_intelligence import (
 )
 
 
+from ui.theme import badge_html
+
+
 def render_impact_report(report: ChangeImpactReport) -> None:
-    """Render the impact report as five readable sections."""
-    st.info(
-        f"Baseline: `{report.baseline_source}` — {report.baseline_note} "
-        "Results come from static analysis and indicate *possible* impact."
+    """Render the impact report with an executive risk strip and organized tabs."""
+    risk_tone = (
+        "high"
+        if report.risk.level == "High"
+        else ("warn" if report.risk.level == "Medium" else "ok")
     )
-    _render_change_summary(report)
-    _render_affected_code(report)
-    _render_breaking_changes(report)
-    _render_suggested_tests(report)
-    _render_risk_assessment(report)
+    st.markdown(
+        f'<div class="at-card">'
+        f'{badge_html(f"Risk: {report.risk.level} ({report.risk.score}/100)", risk_tone)}'
+        f'{badge_html(report.baseline_source, "info")}'
+        f'<div class="at-card-meta" style="margin-top:0.35rem">{report.baseline_note} '
+        f'Results are deterministic static estimates.</div>'
+        f'</div>',
+        unsafe_allow_html=True,
+    )
+
+    c1, c2, c3, c4 = st.columns(4)
+    c1.metric("Risk Level", report.risk.level)
+    c2.metric("Risk Score", f"{report.risk.score}/100")
+    c3.metric("Changed Functions", len(report.changed_functions))
+    c4.metric("Affected Files", len(report.affected_files))
+
+    sum_tab, aff_tab, test_tab, ai_tab = st.tabs(
+        [
+            f"Summary & Breaking ({len(report.breaking_changes)})",
+            f"Affected Code ({len(report.direct_callers) + len(report.indirect_callers)})",
+            f"Suggested Tests ({len(report.recommended_tests)})",
+            "Risk & AI Brief",
+        ]
+    )
+    with sum_tab:
+        _render_change_summary(report)
+        st.divider()
+        _render_breaking_changes(report)
+    with aff_tab:
+        _render_affected_code(report)
+    with test_tab:
+        _render_suggested_tests(report)
+    with ai_tab:
+        _render_risk_assessment(report)
 
 
 def _render_change_summary(report: ChangeImpactReport) -> None:
@@ -103,6 +136,10 @@ def _render_breaking_changes(report: ChangeImpactReport) -> None:
         st.info("No potential breaking changes detected.")
 
     if report.caller_warnings:
+        st.caption(
+            "\"Needs review\" warnings could not be fully verified against the "
+            "call site's arguments, so they are suspects rather than confirmed breaks."
+        )
         st.dataframe(
             [
                 {
@@ -111,6 +148,7 @@ def _render_breaking_changes(report: ChangeImpactReport) -> None:
                     "Line": w.call_line,
                     "Callee": w.callee_name,
                     "Reason": w.reason,
+                    "Status": "Confirmed" if w.verified else "Needs review",
                 }
                 for w in report.caller_warnings
             ],
@@ -141,21 +179,17 @@ def _render_suggested_tests(report: ChangeImpactReport) -> None:
 
 
 def _render_risk_assessment(report: ChangeImpactReport) -> None:
-    """Section 5: explainable rule-based risk score."""
-    st.markdown("**5. Risk Assessment**")
-    c1, c2, c3, c4 = st.columns(4)
-    c1.metric("Risk Level", report.risk.level)
-    c2.metric("Risk Score", f"{report.risk.score}/100")
-    c3.metric("Changed Functions", len(report.changed_functions))
-    c4.metric("Affected Files", len(report.affected_files))
-
-    with st.expander("Risk Score Explanation", expanded=True):
-        st.caption(report.risk.disclaimer)
+    """Explainable rule-based risk score breakdown and optional AI summary."""
+    with st.expander("Why this risk level?", expanded=True):
+        st.caption(
+            f"{report.risk.disclaimer} Score ≥60 is High, ≥30 is Medium, "
+            "otherwise Low."
+        )
         for reason in report.risk.reasons:
             st.markdown(f"- {reason}")
 
     if report.ai_explanation:
-        st.markdown("**Impact Report Summary**")
+        st.markdown("**Impact Brief**")
         st.markdown(report.ai_explanation)
 
 

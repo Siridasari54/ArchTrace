@@ -46,6 +46,49 @@ def test_collect_project_evidence_from_seeded_repo(tmp_path: Path) -> None:
     assert all(item.reason for item in evidence.important_files)
 
 
+def test_evidence_finds_nested_dependency_and_doc_files(tmp_path: Path) -> None:
+    repo_dir = tmp_path / "nested-app"
+    (repo_dir / "backend" / "pkg").mkdir(parents=True)
+    (repo_dir / "web").mkdir()
+    (repo_dir / "backend" / "pkg" / "requirements.txt").write_text(
+        "flask==3.0.0\n", encoding="utf-8"
+    )
+    (repo_dir / "web" / "package.json").write_text(
+        '{"name": "web"}\n', encoding="utf-8"
+    )
+    (repo_dir / "web" / "README.md").write_text(
+        "# Web frontend\n", encoding="utf-8"
+    )
+    (repo_dir / "main.py").write_text("print('hi')\n", encoding="utf-8")
+    ingestion = build_ingestion_result(repo_dir)
+    analysis = build_analysis(repo_dir, slug="octocat__nested-app")
+
+    evidence = collect_project_evidence(ingestion, analysis)
+
+    dep_paths = {path for path, _ in evidence.dependency_files}
+    assert "backend/pkg/requirements.txt" in dep_paths
+    assert "web/package.json" in dep_paths
+    # Nested README is discovered when no root README exists.
+    assert "Web frontend" in evidence.readme_excerpt
+
+
+def test_evidence_ignores_dependency_files_in_ignored_dirs(
+    tmp_path: Path,
+) -> None:
+    repo_dir = tmp_path / "ignored-deps"
+    (repo_dir / ".venv" / "lib").mkdir(parents=True)
+    (repo_dir / ".venv" / "lib" / "requirements.txt").write_text(
+        "secret==1.0\n", encoding="utf-8"
+    )
+    (repo_dir / "main.py").write_text("print('hi')\n", encoding="utf-8")
+    ingestion = build_ingestion_result(repo_dir)
+    analysis = build_analysis(repo_dir, slug="octocat__ignored-deps")
+
+    evidence = collect_project_evidence(ingestion, analysis)
+
+    assert evidence.dependency_files == ()
+
+
 def test_evidence_handles_missing_docs_and_deps(tmp_path: Path) -> None:
     repo_dir = tmp_path / "bare"
     repo_dir.mkdir()
@@ -60,3 +103,128 @@ def test_evidence_handles_missing_docs_and_deps(tmp_path: Path) -> None:
     assert evidence.entry_point_candidates == ()
     assert evidence.important_files == ()
     assert evidence.module_dependency_edges == 0
+
+
+def test_evidence_includes_execution_flows_and_module_connections(
+    tmp_path: Path,
+) -> None:
+    from repository_intelligence.config.settings import RepositorySettings
+    from repository_intelligence.services.dependency_service import (
+        DependencyService,
+    )
+
+    repo_dir = tmp_path / "flow-app"
+    (repo_dir / "pkg" / "core").mkdir(parents=True)
+    (repo_dir / "pkg" / "api").mkdir(parents=True)
+    (repo_dir / "pkg" / "core" / "__init__.py").write_text("", encoding="utf-8")
+    (repo_dir / "pkg" / "api" / "__init__.py").write_text("", encoding="utf-8")
+    (repo_dir / "pkg" / "core" / "logic.py").write_text(
+        "def process(x: int) -> int:\n    return x * 2\n",
+        encoding="utf-8",
+    )
+    (repo_dir / "pkg" / "api" / "routes.py").write_text(
+        "from pkg.core.logic import process\n\n"
+        "def handle() -> int:\n    return process(21)\n",
+        encoding="utf-8",
+    )
+    (repo_dir / "main.py").write_text(
+        "from pkg.api.routes import handle\n\n"
+        "if __name__ == '__main__':\n    print(handle())\n",
+        encoding="utf-8",
+    )
+    ingestion = build_ingestion_result(repo_dir)
+    analysis = build_analysis(repo_dir, slug="octocat__flow-app")
+    settings = RepositorySettings(metadata_db_path=tmp_path / "dep.db")
+    dep_service = DependencyService(settings=settings)
+    file_graph = dep_service.build_file_dependency_graph(analysis)
+    call_graph, _ = dep_service.build_call_graph(repo_dir, analysis)
+
+    evidence = collect_project_evidence(
+        ingestion,
+        analysis,
+        settings=settings,
+        file_graph=file_graph,
+        call_graph=call_graph,
+    )
+
+    assert evidence.execution_flows, "expected traced execution flows"
+    assert any("main.py" in flow for flow in evidence.execution_flows)
+    assert any("handle" in flow or "process" in flow for flow in evidence.execution_flows)
+    assert evidence.module_connections, "expected module dependency edges"
+    assert any("->" in edge for edge in evidence.module_connections)
+
+
+def test_evidence_notable_imports_excludes_stdlib_and_internal(
+    tmp_path: Path,
+) -> None:
+    repo_dir = tmp_path / "imports-app"
+    repo_dir.mkdir()
+    (repo_dir / "helper.py").write_text("X = 1\n", encoding="utf-8")
+    (repo_dir / "main.py").write_text(
+        "import os\nimport helper\nimport requests\nimport fastapi\n",
+        encoding="utf-8",
+    )
+    ingestion = build_ingestion_result(repo_dir)
+    analysis = build_analysis(repo_dir, slug="octocat__imports-app")
+
+    evidence = collect_project_evidence(ingestion, analysis)
+
+    notable = dict(evidence.notable_imports)
+    assert "requests" in notable
+    assert "fastapi" in notable
+    assert "os" not in notable
+    assert "helper" not in notable
+
+
+def test_evidence_key_classes_carry_locations(tmp_path: Path) -> None:
+    repo_dir = tmp_path / "classes-app"
+    repo_dir.mkdir()
+    (repo_dir / "models.py").write_text(
+        "class User:\n"
+        "    def save(self) -> None:\n"
+        "        pass\n\n"
+        "class Order:\n"
+        "    pass\n",
+        encoding="utf-8",
+    )
+    ingestion = build_ingestion_result(repo_dir)
+    analysis = build_analysis(repo_dir, slug="octocat__classes-app")
+
+    evidence = collect_project_evidence(ingestion, analysis)
+
+    names = {cls.name for cls in evidence.key_classes}
+    assert {"User", "Order"} <= names
+    user = next(cls for cls in evidence.key_classes if cls.name == "User")
+    assert user.file_path == "models.py"
+    assert user.line_number == 1
+    assert user.method_count == 1
+
+
+def test_collect_module_evidence_groups_files_and_functions(tmp_path: Path) -> None:
+    from repository_intelligence.explainer.evidence import (
+        collect_module_evidence,
+    )
+    from repository_intelligence.insights.architecture import module_key
+
+    repo_dir = tmp_path / "mod-app"
+    (repo_dir / "pkg" / "core").mkdir(parents=True)
+    (repo_dir / "pkg" / "core" / "__init__.py").write_text("", encoding="utf-8")
+    (repo_dir / "pkg" / "core" / "logic.py").write_text(
+        "def process(x: int) -> int:\n    return x * 2\n",
+        encoding="utf-8",
+    )
+    (repo_dir / "main.py").write_text(
+        "from pkg.core.logic import process\n\n"
+        "def main() -> None:\n    print(process(1))\n",
+        encoding="utf-8",
+    )
+    analysis = build_analysis(repo_dir, slug="octocat__mod-app")
+
+    modules = collect_module_evidence(analysis, key_fn=module_key)
+
+    names = {m.name for m in modules}
+    assert "main" in names or "pkg" in names
+    core = next((m for m in modules if "process" in {f.name for f in m.functions}), None)
+    assert core is not None
+    assert any("process" in f.name for f in core.functions)
+    assert core.files

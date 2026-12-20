@@ -5,26 +5,82 @@ from __future__ import annotations
 import streamlit as st
 
 from repository_intelligence import (
+    CodeIntelligenceService,
+    DependencyService,
     RepositoryIngestionResult,
     RepositoryIntelligenceError,
     RepositoryService,
     TreeNode,
 )
 
+from ui.analysis_inspect import (
+    iter_symbol_matches,
+    render_reference_panel,
+    render_symbol_explanation,
+)
+from ui.common import get_or_build_graphs, get_or_run_analysis
+
 
 def render_repository_browser(
     service: RepositoryService,
     result: RepositoryIngestionResult,
+    *,
+    code_service: CodeIntelligenceService | None = None,
+    dep_service: DependencyService | None = None,
 ) -> None:
-    """Render the folder tree and a viewer for the selected Python file."""
-    tree_col, viewer_col = st.columns([1, 2], gap="large")
+    """Render a two-pane IDE-style workspace: tree/search and code/inspector."""
+    tree_col, viewer_col = st.columns([1.05, 2.25], gap="large")
 
     with tree_col:
-        st.markdown("**Folders & Files**")
-        _render_tree(result.tree.root, result.file_paths)
+        if code_service is not None:
+            files_tab, search_tab = st.tabs(["Files", "Search Symbols"])
+            with files_tab:
+                _render_tree(result.tree.root, result.file_paths)
+            with search_tab:
+                _render_symbol_search_pane(code_service, result)
+        else:
+            st.markdown("**Folders & Files**")
+            _render_tree(result.tree.root, result.file_paths)
 
     with viewer_col:
-        _render_file_viewer(service, result)
+        _render_file_viewer(
+            service,
+            result,
+            code_service=code_service,
+            dep_service=dep_service,
+        )
+
+
+def _render_symbol_search_pane(
+    code_service: CodeIntelligenceService,
+    result: RepositoryIngestionResult,
+) -> None:
+    """Ranked symbol search pane allowing one-click jump to matching file."""
+    query = st.text_input(
+        "Symbol name",
+        placeholder="e.g., Auth, router, parse",
+        key="explorer_symbol_query",
+    )
+    if not query.strip():
+        st.caption("Ranks exact matches and production code ahead of tests.")
+        return
+    matches = code_service.search_symbols(result.repository.slug, query)
+    if not matches:
+        st.info(f"No symbols matching `{query.strip()}`.")
+        return
+    st.caption(f"{len(matches)} ranked match(es)")
+    for idx, match in enumerate(matches[:20]):
+        qualified = (
+            f"{match.class_name}.{match.name}" if match.class_name else match.name
+        )
+        label = f"{qualified} ({match.file_path}:{match.start_line})"
+        if st.button(
+            label,
+            key=f"sym_jump_{idx}_{match.file_path}_{match.start_line}_{qualified}",
+            use_container_width=True,
+        ):
+            st.session_state["explorer_file"] = match.file_path
+            st.rerun()
 
 
 def _render_tree(root: TreeNode, file_paths: list[str]) -> None:
@@ -62,6 +118,9 @@ def _render_tree_node(node: TreeNode, selected_file: str | None) -> None:
 def _render_file_viewer(
     service: RepositoryService,
     result: RepositoryIngestionResult,
+    *,
+    code_service: CodeIntelligenceService | None = None,
+    dep_service: DependencyService | None = None,
 ) -> None:
     """Display the source code of the currently selected file."""
     st.markdown("**Source Code**")
@@ -83,3 +142,118 @@ def _render_file_viewer(
         f"`{file_data.relative_path}` · {file_data.line_count} lines"
     )
     st.code(file_data.content, language="python", line_numbers=True)
+
+    if code_service is not None and dep_service is not None:
+        _render_file_symbol_explainer(
+            code_service, dep_service, result, selected_file
+        )
+
+
+def _render_file_symbol_explainer(
+    code_service: CodeIntelligenceService,
+    dep_service: DependencyService,
+    result: RepositoryIngestionResult,
+    file_path: str,
+) -> None:
+    """Tabbed inspector below source code: symbols, references, deps, AI explain."""
+    try:
+        analysis, file_graph, _, _ = get_or_build_graphs(
+            code_service, dep_service, result
+        )
+    except RepositoryIntelligenceError:
+        return
+    matches = [
+        m for m in iter_symbol_matches(analysis) if m.file_path == file_path
+    ]
+    deps = dep_service.get_file_dependencies(file_graph, file_path)
+
+    sym_tab, ref_tab, dep_tab, ai_tab = st.tabs(
+        [
+            f"Symbols ({len(matches)})",
+            "References",
+            f"Dependencies ({len(deps.imports) + len(deps.imported_by)})",
+            "AI Explain",
+        ]
+    )
+
+    with sym_tab:
+        if not matches:
+            st.caption("No top-level functions, classes, or methods parsed in this file.")
+        else:
+            st.dataframe(
+                [
+                    {
+                        "Type": m.symbol_type,
+                        "Symbol": f"{m.class_name}.{m.name}" if m.class_name else m.name,
+                        "Lines": f"{m.start_line}-{m.end_line}",
+                        "Signature": m.signature,
+                    }
+                    for m in matches
+                ],
+                use_container_width=True,
+                hide_index=True,
+            )
+
+    with ref_tab:
+        if not matches:
+            st.caption("No symbols available in this file to find references for.")
+        else:
+            ref_options = {
+                f"{m.class_name + '.' if m.class_name else ''}{m.name} (L{m.start_line})": m
+                for m in matches
+            }
+            ref_sel = st.selectbox(
+                "Find references for",
+                options=list(ref_options),
+                key=f"explorer_ref_sel_{file_path}",
+            )
+            render_reference_panel(
+                code_service,
+                result,
+                ref_options[ref_sel].name,
+                key_prefix=f"explorer_ref_{file_path}",
+            )
+
+    with dep_tab:
+        d1, d2 = st.columns(2)
+        with d1:
+            st.markdown(f"**Imports ({len(deps.imports)})**")
+            if deps.imports:
+                for idx, imp_path in enumerate(deps.imports):
+                    if st.button(imp_path, key=f"dep_imp_{file_path}_{idx}_{imp_path}"):
+                        st.session_state["explorer_file"] = imp_path
+                        st.rerun()
+            else:
+                st.caption("No internal Python imports.")
+        with d2:
+            st.markdown(f"**Imported by ({len(deps.imported_by)})**")
+            if deps.imported_by:
+                for idx, rev_path in enumerate(deps.imported_by):
+                    if st.button(rev_path, key=f"dep_rev_{file_path}_{idx}_{rev_path}"):
+                        st.session_state["explorer_file"] = rev_path
+                        st.rerun()
+            else:
+                st.caption("No internal files import this file.")
+
+    with ai_tab:
+        if not matches:
+            st.caption("No symbols available in this file to explain.")
+            return
+        options = {
+            f"{m.symbol_type}: "
+            f"{m.class_name + '.' if m.class_name else ''}{m.name} "
+            f"(lines {m.start_line}-{m.end_line})": m
+            for m in matches
+        }
+        selected = st.selectbox(
+            "Symbol",
+            options=list(options),
+            key=f"explorer_symbol_{file_path}",
+        )
+        render_symbol_explanation(
+            code_service,
+            dep_service,
+            result,
+            options[selected],
+            key_prefix=f"explorer_{file_path}",
+        )

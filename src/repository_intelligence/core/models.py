@@ -61,6 +61,29 @@ class FileContent:
 
 
 @dataclass(frozen=True, slots=True)
+class AnalysisCoverage:
+    """Honest accounting of analyzed vs skipped files across a repository."""
+
+    total_files_scanned: int = 0
+    analyzed_python_files: int = 0
+    skipped_by_extension: tuple[tuple[str, int], ...] = field(default_factory=tuple)
+    skipped_binary_or_large_count: int = 0
+    skipped_blocked_count: int = 0
+    skipped_unreadable_count: int = 0
+
+    @property
+    def non_python_file_count(self) -> int:
+        return sum(count for _, count in self.skipped_by_extension)
+
+    @property
+    def python_share_pct(self) -> float:
+        denom = self.analyzed_python_files + self.non_python_file_count
+        if denom == 0:
+            return 100.0 if self.total_files_scanned == 0 else 0.0
+        return round(100.0 * self.analyzed_python_files / denom, 1)
+
+
+@dataclass(frozen=True, slots=True)
 class RepositoryIngestionResult:
     """Structured output produced by the Phase 1 repository workflow."""
 
@@ -69,6 +92,7 @@ class RepositoryIngestionResult:
     files: tuple[CollectedFile, ...]
     tree: RepositoryTree
     skipped_files_count: int = 0
+    coverage: AnalysisCoverage = field(default_factory=AnalysisCoverage)
 
     @property
     def file_paths(self) -> list[str]:

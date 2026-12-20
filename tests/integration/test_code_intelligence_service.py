@@ -87,15 +87,15 @@ class TestCodeIntelligenceServiceIntegration:
 
         user_refs = service.find_references(repo_dir, "User")
         assert [(r.file_path, r.line_number, r.reference_kind) for r in user_refs] == [
+            ("services/auth.py", 4, "call"),
             ("services/auth.py", 1, "import"),
             ("services/auth.py", 3, "name"),
-            ("services/auth.py", 4, "call"),
         ]
 
         auth_refs = service.find_references(repo_dir, "authenticate")
         assert [(r.file_path, r.line_number, r.reference_kind) for r in auth_refs] == [
-            ("app.py", 1, "import"),
             ("app.py", 4, "call"),
+            ("app.py", 1, "import"),
         ]
 
     def test_raises_when_repository_directory_missing(self, tmp_path: Path) -> None:

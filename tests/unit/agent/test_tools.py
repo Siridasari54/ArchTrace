@@ -88,6 +88,9 @@ def test_repository_tools_execute_against_phase_2_and_3_services(
     tools = {t.name: t for t in build_repository_tools(ctx)}
 
     assert set(tools) == {
+        "get_repo_overview",
+        "list_entry_points",
+        "search_code",
         "search_symbol",
         "find_references",
         "get_file_content",
@@ -98,6 +101,16 @@ def test_repository_tools_execute_against_phase_2_and_3_services(
         "trace_execution_flow",
         "read_documentation",
     }
+
+    overview_data = json.loads(tools["get_repo_overview"].invoke({}))
+    assert overview_data["stats"]["python_files"] == 3
+    assert "services" in overview_data["top_level_directories"]
+
+    code_hits = json.loads(tools["search_code"].invoke({"query": "authenticate"}))
+    assert code_hits["count"] >= 2
+
+    ep_data = json.loads(tools["list_entry_points"].invoke({}))
+    assert "entry_points" in ep_data
 
     search_data = json.loads(tools["search_symbol"].invoke({"query": "auth"}))
     assert search_data["count"] == 1
@@ -152,3 +165,18 @@ def test_repository_tools_execute_against_phase_2_and_3_services(
         tools["read_documentation"].invoke({"relative_path": "services/auth.py"})
     )
     assert "error" in bad_doc
+
+
+def test_get_file_content_blocks_sensitive_files(tmp_path: Path) -> None:
+    """Agent tools must not read .env, keys, or other sensitive files."""
+    ctx = _create_tool_context(tmp_path)
+    repo = ctx.repo_path
+    (repo / ".env").write_text("GROQ_API_KEY=secret\n", encoding="utf-8")
+    (repo / "server.pem").write_text("pem-data", encoding="utf-8")
+
+    tools = {t.name: t for t in build_repository_tools(ctx)}
+    for rel in (".env", "server.pem"):
+        data = json.loads(tools["get_file_content"].invoke({"relative_path": rel}))
+        assert "error" in data
+        assert "sensitive" in data["error"]
+        assert "GROQ_API_KEY=secret" not in json.dumps(data)

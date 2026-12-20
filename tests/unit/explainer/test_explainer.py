@@ -93,10 +93,14 @@ def test_explain_guide_returns_single_merged_guide(tmp_path: Path) -> None:
     assert "What This Project Does" in result
     prompt = llm.prompts[0]
     assert "project guide" in prompt
-    assert "exactly once" in prompt
+    assert "Step-by-Step Internal Workflow" in prompt
+    assert "execution_flows" in prompt
     payload = json.loads(prompt.split("Repository evidence (JSON):")[1])
     assert "detected_entry_points" in payload
     assert "key_functions" in payload
+    assert "execution_flows" in payload
+    assert "module_connections" in payload
+    assert "notable_imports" in payload
 
 
 def test_explain_guide_raises_on_empty_response(tmp_path: Path) -> None:
@@ -119,3 +123,67 @@ def test_explain_raises_when_llm_client_cannot_be_created(
 
     with pytest.raises(AgentConfigurationError):
         explainer.explain(_evidence(tmp_path))
+
+
+def test_explain_modules_uses_module_guidance(tmp_path: Path) -> None:
+    from repository_intelligence.explainer.models import ModuleEvidence, ModuleFunction
+
+    llm = _FakeLLM("## services\nHandles auth.\n")
+    explainer = ProjectExplainer(RepositorySettings(), llm=llm)
+    modules = (
+        ModuleEvidence(
+            name="services",
+            files=("services/auth.py",),
+            functions=(
+                ModuleFunction(
+                    name="authenticate",
+                    file_path="services/auth.py",
+                    line_number=3,
+                    signature="def authenticate(username: str)",
+                ),
+            ),
+            classes=("AuthService",),
+            imports=("requests",),
+            entry_points=("app.py:10 [route_handler] login",),
+            external_calls=("external: requests (services/auth.py:8)",),
+        ),
+    )
+
+    result = explainer.explain_modules(modules)
+
+    assert "Handles auth" in result
+    prompt = llm.prompts[0]
+    assert "Module evidence (JSON):" in prompt
+    payload = json.loads(prompt.split("Module evidence (JSON):")[1])
+    assert payload[0]["name"] == "services"
+    assert payload[0]["functions"][0]["name"] == "authenticate"
+
+
+def test_explain_user_features_uses_feature_guidance() -> None:
+    from repository_intelligence.analysis.user_features import FeatureEvidence
+
+    llm = _FakeLLM("## Ask Questions\nUsers can ask things.\n")
+    explainer = ProjectExplainer(RepositorySettings(), llm=llm)
+    features = (
+        FeatureEvidence(
+            feature_id="route-report",
+            title_hint="Route group /report",
+            entry_points=("api/routes.py:10 [route_handler] create_report",),
+            entry_kinds=("route_handler",),
+            steps=("create_report (api/routes.py:10)",),
+            files=("api/routes.py", "services/client.py"),
+            external_calls=("httpx (services/client.py:4)",),
+            storage_calls=(),
+            confidence="confirmed",
+        ),
+    )
+
+    result = explainer.explain_user_features(features)
+
+    assert "Ask Questions" in result
+    prompt = llm.prompts[0]
+    assert "Feature evidence (JSON):" in prompt
+    payload = json.loads(prompt.split("Feature evidence (JSON):")[1])
+    assert payload[0]["feature_id"] == "route-report"
+    assert payload[0]["external_calls"] == ["httpx (services/client.py:4)"]
+    assert payload[0]["execution_steps"] == ["create_report (api/routes.py:10)"]

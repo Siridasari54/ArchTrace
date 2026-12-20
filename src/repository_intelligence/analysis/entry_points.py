@@ -27,8 +27,12 @@ _BEST_EFFORT = "best_effort"
 _FRAMEWORK_CONSTRUCTORS = {
     "Flask": "flask",
     "FastAPI": "fastapi",
+    "APIRouter": "router",
+    "Blueprint": "router",
+    "Typer": "typer",
 }
 _ROUTE_METHODS = {"route", "get", "post", "put", "delete", "patch", "api_route", "websocket"}
+_CLI_METHODS = {"command", "callback"}
 _SCRIPT_NAME_CANDIDATES = {"main.py", "run.py", "__main__.py", "app.py"}
 _WSGI_NAMES = {"wsgi.py", "asgi.py"}
 _MAX_FILE_BYTES = 512 * 1024
@@ -44,6 +48,10 @@ class EntryPoint:
     line_number: int
     detail: str = ""
     confidence: str = _CONFIRMED
+    target_functions: tuple[str, ...] = ()
+    flow_edges: tuple[str, ...] = ()
+    node_labels: tuple[str, ...] = ()
+    graph_entry: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -109,9 +117,14 @@ class _EntryPointVisitor(ast.NodeVisitor):
         self._file_path = file_path
         self.entries: list[EntryPoint] = []
         self._app_objects: dict[str, str] = {}  # variable name -> framework
+        self._cli_objects: set[str] = set()
         self._has_main_guard = False
         self._streamlit_used = False
         self._langgraph_nodes: list[str] = []
+        self._langgraph_targets: list[str] = []
+        self._langgraph_edges: list[str] = []
+        self._langgraph_entry: str = ""
+        self._router_prefixes: list[str] = []
 
     # -- imports ---------------------------------------------------------
     def visit_Import(self, node: ast.Import) -> None:
@@ -131,14 +144,25 @@ class _EntryPointVisitor(ast.NodeVisitor):
         for target in node.targets:
             if isinstance(target, ast.Name):
                 framework = _constructor_framework(node.value)
-                if framework is not None:
-                    self._app_objects[target.id] = framework
+                if framework == "typer":
+                    self._cli_objects.add(target.id)
                     self._add(
-                        "framework_app",
+                        "cli_command",
                         target.id,
                         node.lineno,
-                        f"{framework} application object",
+                        "Typer CLI application object",
                     )
+                elif framework is not None:
+                    self._app_objects[target.id] = framework
+                    if framework in {"flask", "fastapi"}:
+                        self._add(
+                            "framework_app",
+                            target.id,
+                            node.lineno,
+                            f"{framework} application object",
+                        )
+                elif _is_click_group_call(node.value):
+                    self._cli_objects.add(target.id)
                 if _is_wsgi_assignment(target.id, node.value):
                     self._add(
                         "wsgi_app",
@@ -163,7 +187,7 @@ class _EntryPointVisitor(ast.NodeVisitor):
                     )
         self.generic_visit(node)
 
-    # -- function defs (route decorators) --------------------------------
+    # -- function defs (route / CLI decorators) --------------------------
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
         self._check_function(node)
         self.generic_visit(node)
@@ -175,22 +199,57 @@ class _EntryPointVisitor(ast.NodeVisitor):
     def _check_function(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
         for dec in node.decorator_list:
             framework = self._route_framework(dec)
-            if framework is None:
+            if framework is not None:
+                path_arg = _first_string_arg(dec)
+                framework_label = {
+                    "flask": "Flask",
+                    "fastapi": "FastAPI",
+                    "router": "Router",
+                }.get(framework, framework)
+                method = _decorator_attr(dec)
+                method_label = (
+                    method.upper()
+                    if method in {"get", "post", "put", "delete", "patch"}
+                    else method
+                )
+                detail = f"{framework_label} registered route"
+                if path_arg:
+                    detail += f" '{path_arg}'"
+                if method_label and method_label != "route" and framework != "fastapi":
+                    detail += f" ({method_label})"
+                detail += " (invoked by the framework, not by direct callers)"
+                self._add(
+                    "route_handler",
+                    node.name,
+                    node.lineno,
+                    detail,
+                    target_functions=(node.name,),
+                )
                 continue
-            path_arg = _first_string_arg(dec)
-            framework_label = {
-                "flask": "Flask",
-                "fastapi": "FastAPI",
-                "router": "Router",
-            }.get(framework, framework)
-            detail = f"{framework_label} registered route"
-            if path_arg:
-                detail += f" '{path_arg}'"
-            detail += " (invoked by the framework, not by direct callers)"
-            self._add("route_handler", node.name, node.lineno, detail)
+            if self._is_cli_decorator(dec):
+                cmd_name = _first_string_arg(dec) or node.name
+                self._add(
+                    "cli_command",
+                    node.name,
+                    node.lineno,
+                    f"CLI command '{cmd_name}'",
+                    target_functions=(node.name,),
+                )
+
+    def _is_cli_decorator(self, dec: ast.expr) -> bool:
+        """Return True for @cli.command / @app.command / @click.command."""
+        func = dec.func if isinstance(dec, ast.Call) else dec
+        if not isinstance(func, ast.Attribute) or func.attr not in _CLI_METHODS:
+            return False
+        base = func.value
+        if isinstance(base, ast.Name) and (
+            base.id in self._cli_objects or base.id in {"click", "cli", "typer"}
+        ):
+            return True
+        return False
 
     def _route_framework(self, dec: ast.expr) -> str | None:
-        """Return 'flask'/'fastapi' if the decorator registers a route."""
+        """Return 'flask'/'fastapi'/'router' if the decorator registers a route."""
         func = dec.func if isinstance(dec, ast.Call) else dec
         if not isinstance(func, ast.Attribute):
             return None
@@ -216,7 +275,7 @@ class _EntryPointVisitor(ast.NodeVisitor):
             )
         self.generic_visit(node)
 
-    # -- django / langgraph call patterns ---------------------------------
+    # -- django / fastapi / langgraph call patterns -----------------------
     def visit_Call(self, node: ast.Call) -> None:
         func = node.func
         name = ""
@@ -232,6 +291,13 @@ class _EntryPointVisitor(ast.NodeVisitor):
                 node.lineno,
                 "Django management command entry",
             )
+        elif name == "include_router":
+            router_arg = _callable_name(node.args[0]) if node.args else ""
+            prefix = _keyword_string_arg(node, "prefix")
+            if router_arg:
+                desc = f"{router_arg} ({prefix})" if prefix else router_arg
+                if desc not in self._router_prefixes:
+                    self._router_prefixes.append(desc)
         elif name == "StateGraph":
             self._add(
                 "langgraph_workflow",
@@ -243,6 +309,37 @@ class _EntryPointVisitor(ast.NodeVisitor):
             label = _first_string_arg(node)
             if label:
                 self._langgraph_nodes.append(label)
+                if len(node.args) >= 2:
+                    fn_name = _callable_name(node.args[1])
+                    if fn_name and fn_name not in self._langgraph_targets:
+                        self._langgraph_targets.append(fn_name)
+        elif name == "set_entry_point":
+            label = _first_string_arg(node)
+            if label:
+                self._langgraph_entry = label
+        elif name == "add_edge" and len(node.args) >= 2:
+            src = _edge_endpoint(node.args[0])
+            dst = _edge_endpoint(node.args[1])
+            if src and dst:
+                edge = f"{src} -> {dst}"
+                if edge not in self._langgraph_edges:
+                    self._langgraph_edges.append(edge)
+        elif name == "add_conditional_edges" and len(node.args) >= 2:
+            src = _edge_endpoint(node.args[0])
+            router_fn = _callable_name(node.args[1]) or "conditional_router"
+            if router_fn and router_fn not in self._langgraph_targets:
+                self._langgraph_targets.append(router_fn)
+            destinations = _conditional_destinations(node.args[2]) if len(node.args) >= 3 else ()
+            if src and router_fn:
+                if destinations:
+                    for dst in destinations:
+                        edge = f"{src} => {dst} via {router_fn}"
+                        if edge not in self._langgraph_edges:
+                            self._langgraph_edges.append(edge)
+                else:
+                    edge = f"{src} => ? via {router_fn}"
+                    if edge not in self._langgraph_edges:
+                        self._langgraph_edges.append(edge)
         self.generic_visit(node)
 
     # -- helpers -----------------------------------------------------------
@@ -254,6 +351,8 @@ class _EntryPointVisitor(ast.NodeVisitor):
         detail: str,
         *,
         confidence: str = _CONFIRMED,
+        target_functions: tuple[str, ...] = (),
+        flow_edges: tuple[str, ...] = (),
     ) -> None:
         self.entries.append(
             EntryPoint(
@@ -263,14 +362,21 @@ class _EntryPointVisitor(ast.NodeVisitor):
                 line_number=line,
                 detail=detail,
                 confidence=confidence,
+                target_functions=target_functions,
+                flow_edges=flow_edges,
             )
         )
 
 
 def _finish_file_entries(visitor: _EntryPointVisitor) -> None:
     """Add file-level best-effort entries after visiting a module."""
-    if visitor._langgraph_nodes:
-        node_list = ", ".join(visitor._langgraph_nodes[:10])
+    if visitor._langgraph_nodes or visitor._langgraph_edges:
+        detail_parts: list[str] = []
+        if visitor._langgraph_entry:
+            detail_parts.append(f"entry: {visitor._langgraph_entry}")
+        if visitor._langgraph_nodes:
+            detail_parts.append(f"nodes: {', '.join(visitor._langgraph_nodes[:10])}")
+        suffix = f"; {'; '.join(detail_parts)}" if detail_parts else ""
         for index, entry in enumerate(visitor.entries):
             if entry.kind == "langgraph_workflow":
                 visitor.entries[index] = EntryPoint(
@@ -278,8 +384,27 @@ def _finish_file_entries(visitor: _EntryPointVisitor) -> None:
                     name=entry.name,
                     file_path=entry.file_path,
                     line_number=entry.line_number,
-                    detail=f"{entry.detail}; nodes: {node_list}",
+                    detail=f"{entry.detail}{suffix}",
                     confidence=entry.confidence,
+                    target_functions=tuple(visitor._langgraph_targets[:12]),
+                    flow_edges=tuple(visitor._langgraph_edges[:15]),
+                    node_labels=tuple(visitor._langgraph_nodes[:15]),
+                    graph_entry=visitor._langgraph_entry,
+                )
+                break
+    if visitor._router_prefixes:
+        routers_summary = ", ".join(visitor._router_prefixes[:6])
+        for index, entry in enumerate(visitor.entries):
+            if entry.kind == "framework_app":
+                visitor.entries[index] = EntryPoint(
+                    kind=entry.kind,
+                    name=entry.name,
+                    file_path=entry.file_path,
+                    line_number=entry.line_number,
+                    detail=f"{entry.detail}; routers: {routers_summary}",
+                    confidence=entry.confidence,
+                    target_functions=entry.target_functions,
+                    flow_edges=entry.flow_edges,
                 )
                 break
     name = PurePosixPath(visitor._file_path).name
@@ -360,3 +485,65 @@ def _first_string_arg(node: ast.expr) -> str:
 def _class_or_var_name(node: ast.Call) -> str:
     """Best-effort name for a StateGraph(...) instantiation."""
     return "StateGraph"
+
+
+def _decorator_attr(dec: ast.expr) -> str:
+    func = dec.func if isinstance(dec, ast.Call) else dec
+    return func.attr if isinstance(func, ast.Attribute) else ""
+
+
+def _is_click_group_call(node: ast.expr) -> bool:
+    if not isinstance(node, ast.Call):
+        return False
+    func = node.func
+    if isinstance(func, ast.Attribute) and func.attr == "group":
+        return True
+    if isinstance(func, ast.Name) and func.id == "group":
+        return True
+    return False
+
+
+def _callable_name(node: ast.expr) -> str:
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        return node.attr
+    return ""
+
+
+def _edge_endpoint(node: ast.expr) -> str:
+    if isinstance(node, ast.Constant) and isinstance(node.value, str):
+        return node.value
+    if isinstance(node, ast.Name):
+        return node.id
+    if isinstance(node, ast.Attribute):
+        return node.attr
+    return ""
+
+
+def _conditional_destinations(node: ast.expr) -> tuple[str, ...]:
+    """Extract destination node names from a conditional-edge path map.
+
+    ``add_conditional_edges(source, path, path_map)`` maps router return
+    values to node names; the map is usually a dict literal of string
+    constants. Anything else yields no destinations (honest unknown).
+    """
+    if not isinstance(node, ast.Dict):
+        return ()
+    destinations: list[str] = []
+    for value in node.values:
+        if isinstance(value, ast.Constant) and isinstance(value.value, str):
+            if value.value not in destinations:
+                destinations.append(value.value)
+    return tuple(destinations)
+
+
+def _keyword_string_arg(node: ast.Call, name: str) -> str:
+    for kw in node.keywords:
+        if (
+            kw.arg == name
+            and isinstance(kw.value, ast.Constant)
+            and isinstance(kw.value.value, str)
+        ):
+            return kw.value.value
+    return ""

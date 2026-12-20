@@ -2,20 +2,41 @@
 
 from __future__ import annotations
 
+import os
+import sys
 from collections import Counter
 from pathlib import Path, PurePosixPath
 
 import networkx as nx
 
-from repository_intelligence.analysis.entry_points import detect_entry_points
+from repository_intelligence.analysis.app_architecture import (
+    build_import_roots,
+    classify_unresolved_call,
+    collect_internal_roots,
+)
+from repository_intelligence.analysis.entry_points import (
+    EntryPointReport,
+    detect_entry_points,
+)
+from repository_intelligence.analysis.walkthrough import (
+    build_entry_point_walkthroughs,
+)
+from repository_intelligence.insights.architecture import (
+    build_module_dependency_graph,
+    choose_module_key_fn,
+)
 from repository_intelligence.config.settings import RepositorySettings
 from repository_intelligence.core.models import (
+    FunctionCallSite,
     RepositoryAnalysisResult,
     RepositoryIngestionResult,
 )
 from repository_intelligence.explainer.models import (
     ImportantFile,
+    KeyClass,
     KeyFunction,
+    ModuleEvidence,
+    ModuleFunction,
     ProjectEvidence,
 )
 from repository_intelligence.ingestion.file_reader import SafeFileReader
@@ -33,7 +54,10 @@ _DEP_FILE_CANDIDATES = (
     "setup.cfg",
     "Pipfile",
     "environment.yml",
+    "package.json",
 )
+_MAX_DEP_FILES = 10
+_MAX_DEP_SEARCH_DEPTH = 3
 _ENTRY_POINT_NAMES = {
     "main.py",
     "app.py",
@@ -47,6 +71,9 @@ _MAX_TOP_IMPORTS = 15
 _MAX_IMPORTANT_FILES = 5
 _MAX_ENTRY_POINTS = 20
 _MAX_KEY_FUNCTIONS = 12
+_MAX_KEY_CLASSES = 10
+_MAX_FLOW_STRINGS = 12
+_MAX_MODULE_EDGES = 15
 _SNIPPET_CHARS = 1500
 
 
@@ -56,6 +83,7 @@ def collect_project_evidence(
     *,
     settings: RepositorySettings | None = None,
     file_graph: nx.DiGraph | None = None,
+    call_graph: nx.DiGraph | None = None,
 ) -> ProjectEvidence:
     """Collect verifiable repository facts for LLM-backed project explanation."""
     cfg = settings or RepositorySettings()
@@ -89,7 +117,7 @@ def collect_project_evidence(
         f"{e.name} — {e.detail}"
         for e in detected.entries[:_MAX_ENTRY_POINTS]
     )
-    important = _find_important_files(analysis)
+    important = _find_important_files(analysis, file_graph=file_graph)
     important_paths = {item.file_path for item in important}
 
     return ProjectEvidence(
@@ -102,8 +130,12 @@ def collect_project_evidence(
         total_imports=stats.total_imports,
         top_level_dirs=tuple(dir_counts.most_common()),
         top_imports=tuple(import_counts.most_common(_MAX_TOP_IMPORTS)),
-        dependency_files=_read_snippets(reader, root, _DEP_FILE_CANDIDATES),
-        readme_excerpt=_read_first_doc(reader, root, _DOC_CANDIDATES),
+        dependency_files=_read_snippets(
+            reader, root, _DEP_FILE_CANDIDATES, ignored_dirs=cfg.ignored_dirs
+        ),
+        readme_excerpt=_read_first_doc(
+            reader, root, _DOC_CANDIDATES, ignored_dirs=cfg.ignored_dirs
+        ),
         entry_point_candidates=entry_points,
         entry_points=entry_point_lines,
         key_functions=_find_key_functions(analysis, important_paths),
@@ -111,30 +143,74 @@ def collect_project_evidence(
         module_dependency_edges=(
             file_graph.number_of_edges() if file_graph is not None else 0
         ),
+        key_classes=_find_key_classes(analysis),
+        execution_flows=_find_execution_flows(detected, call_graph),
+        module_connections=_find_module_connections(file_graph),
+        notable_imports=_find_notable_imports(analysis),
     )
 
 
 def _read_snippets(
-    reader: SafeFileReader, root: Path, candidates: tuple[str, ...]
+    reader: SafeFileReader,
+    root: Path,
+    candidates: tuple[str, ...],
+    *,
+    ignored_dirs: frozenset[str] = frozenset(),
 ) -> tuple[tuple[str, str], ...]:
-    """Read small excerpts of dependency/config files that exist."""
+    """Read small excerpts of dependency/config files, including nested ones."""
     snippets: list[tuple[str, str]] = []
-    for name in candidates:
+    for rel_path in _find_dep_files(
+        root, candidates, ignored_dirs=ignored_dirs
+    )[:_MAX_DEP_FILES]:
         try:
-            data = reader.read_file(root, name)
+            data = reader.read_file(root, rel_path)
         except Exception:
             continue
         snippets.append((data.relative_path, data.content[:_SNIPPET_CHARS]))
     return tuple(snippets)
 
 
+def _find_dep_files(
+    root: Path,
+    candidates: tuple[str, ...],
+    *,
+    ignored_dirs: frozenset[str],
+    max_depth: int = _MAX_DEP_SEARCH_DEPTH,
+) -> list[str]:
+    """Locate dependency manifests anywhere in the repo, root files first."""
+    wanted = set(candidates)
+    found: list[tuple[int, str]] = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        rel_dir = Path(dirpath).relative_to(root)
+        depth = 0 if str(rel_dir) == "." else len(rel_dir.parts)
+        dirnames[:] = sorted(
+            d
+            for d in dirnames
+            if d not in ignored_dirs and not d.startswith(".")
+        )
+        if depth >= max_depth:
+            dirnames[:] = []
+        for name in filenames:
+            if name in wanted:
+                rel = Path(dirpath, name).relative_to(root).as_posix()
+                found.append((depth, rel))
+    found.sort(key=lambda item: (item[0], item[1]))
+    return [rel for _, rel in found]
+
+
 def _read_first_doc(
-    reader: SafeFileReader, root: Path, candidates: tuple[str, ...]
+    reader: SafeFileReader,
+    root: Path,
+    candidates: tuple[str, ...],
+    *,
+    ignored_dirs: frozenset[str] = frozenset(),
 ) -> str:
     """Return the first readable README-style documentation excerpt."""
-    for name in candidates:
+    for rel_path in _find_dep_files(
+        root, candidates, ignored_dirs=ignored_dirs, max_depth=2
+    ):
         try:
-            data = reader.read_file(root, name)
+            data = reader.read_file(root, rel_path)
         except Exception:
             continue
         return data.content[:_SNIPPET_CHARS]
@@ -143,18 +219,39 @@ def _read_first_doc(
 
 def _find_important_files(
     analysis: RepositoryAnalysisResult,
+    *,
+    file_graph: nx.DiGraph | None = None,
 ) -> tuple[ImportantFile, ...]:
-    """Rank files by extracted symbol/import density as importance heuristic."""
+    """Rank files by dependency centrality + symbol density as importance heuristic."""
     scored: list[tuple[int, str, str]] = []
     for parsed in analysis.files:
-        score = len(parsed.functions) + len(parsed.classes) + len(parsed.imports)
+        in_deg = (
+            file_graph.in_degree(parsed.file_path)
+            if file_graph is not None and parsed.file_path in file_graph
+            else 0
+        )
+        out_deg = (
+            file_graph.out_degree(parsed.file_path)
+            if file_graph is not None and parsed.file_path in file_graph
+            else 0
+        )
+        score = (
+            in_deg * 4
+            + out_deg * 2
+            + len(parsed.functions)
+            + len(parsed.classes)
+            + len(parsed.imports)
+        )
         if score <= 0:
             continue
-        reason = (
-            f"{len(parsed.functions)} functions, "
-            f"{len(parsed.classes)} classes, {len(parsed.imports)} imports"
-        )
-        scored.append((score, parsed.file_path, reason))
+        reason_parts = [
+            f"{len(parsed.functions)} functions",
+            f"{len(parsed.classes)} classes",
+            f"{len(parsed.imports)} imports",
+        ]
+        if in_deg:
+            reason_parts.insert(0, f"imported by {in_deg} file(s)")
+        scored.append((score, parsed.file_path, ", ".join(reason_parts)))
     scored.sort(key=lambda item: (-item[0], item[1]))
     return tuple(
         ImportantFile(file_path=path, reason=reason)
@@ -188,3 +285,235 @@ def _find_key_functions(
             )
     candidates.sort(key=lambda item: (item[0], item[1]))
     return tuple(item[2] for item in candidates[:_MAX_KEY_FUNCTIONS])
+
+
+def _find_key_classes(
+    analysis: RepositoryAnalysisResult,
+) -> tuple[KeyClass, ...]:
+    """Pick the most substantial classes, preferring ones with more methods."""
+    scored: list[tuple[int, str, KeyClass]] = []
+    for parsed in analysis.files:
+        for cls in parsed.classes:
+            scored.append(
+                (
+                    -len(cls.methods),
+                    f"{parsed.file_path}:{cls.start_line}",
+                    KeyClass(
+                        name=cls.name,
+                        file_path=parsed.file_path,
+                        line_number=cls.start_line,
+                        method_count=len(cls.methods),
+                    ),
+                )
+            )
+    scored.sort(key=lambda item: (item[0], item[1]))
+    return tuple(item[2] for item in scored[:_MAX_KEY_CLASSES])
+
+
+def _find_execution_flows(
+    detected: EntryPointReport,
+    call_graph: nx.DiGraph | None,
+) -> tuple[str, ...]:
+    """Trace callees from entry points into readable execution-order paths."""
+    if call_graph is None or call_graph.number_of_nodes() == 0:
+        return ()
+    flows: list[str] = []
+    seen: set[str] = set()
+    for wt in build_entry_point_walkthroughs(
+        detected.entries[:8], call_graph, max_depth=3, max_paths=3
+    ):
+        for path in wt.paths[:3]:
+            if len(flows) >= _MAX_FLOW_STRINGS:
+                return tuple(flows)
+            steps = " -> ".join(
+                f"{step.name} ({step.file_path}:{step.line_number})"
+                for step in path
+            )
+            flow = (
+                f"{wt.entry.file_path}:{wt.entry.line_number} "
+                f"[{wt.entry.kind}] {wt.entry.name}: {steps}"
+            )
+            if flow not in seen:
+                seen.add(flow)
+                flows.append(flow)
+    return tuple(flows)
+
+
+def _find_module_connections(
+    file_graph: nx.DiGraph | None,
+) -> tuple[str, ...]:
+    """Describe how major modules depend on each other, strongest first."""
+    if file_graph is None or file_graph.number_of_edges() == 0:
+        return ()
+    key_fn = choose_module_key_fn(file_graph.nodes())
+    module_graph = build_module_dependency_graph(file_graph, key_fn=key_fn)
+    edges = sorted(
+        module_graph.edges(data=True),
+        key=lambda item: -item[2].get("weight", 1),
+    )
+    return tuple(
+        f"{src} -> {dst} ({data.get('weight', 1)} file imports)"
+        for src, dst, data in edges[:_MAX_MODULE_EDGES]
+    )
+
+
+def _find_notable_imports(
+    analysis: RepositoryAnalysisResult,
+) -> tuple[tuple[str, int], ...]:
+    """Return third-party imports (frameworks, SDKs, databases) by frequency."""
+    # Internal roots: every directory segment plus every module/file stem, so
+    # sibling imports inside a package (e.g. `from agents.x import ...` under
+    # `orchestrator/agents/`) are not mistaken for third-party libraries.
+    internal: set[str] = {"__init__"}
+    for parsed in analysis.files:
+        parts = PurePosixPath(parsed.file_path).parts
+        internal.update(parts[:-1])
+        internal.add(PurePosixPath(parsed.file_path).stem)
+    counts: Counter[str] = Counter()
+    for parsed in analysis.files:
+        for imp in parsed.imports:
+            if not imp.module:
+                continue
+            root = imp.module.split(".", 1)[0]
+            if root in sys.stdlib_module_names or root in internal:
+                continue
+            counts[imp.module] += 1
+    return tuple(counts.most_common(_MAX_TOP_IMPORTS))
+
+
+_MAX_MODULES = 8
+_MAX_MODULE_FILES = 10
+_MAX_MODULE_FUNCTIONS = 8
+_MAX_MODULE_IMPORTS = 6
+_MAX_MODULE_ENTRY_POINTS = 6
+_MAX_MODULE_EXTERNAL_CALLS = 6
+
+
+def collect_module_evidence(
+    analysis: RepositoryAnalysisResult,
+    *,
+    key_fn,
+    call_graph: nx.DiGraph | None = None,
+    call_sites: tuple[FunctionCallSite, ...] | list[FunctionCallSite] = (),
+    entry_report: EntryPointReport | None = None,
+    max_modules: int = _MAX_MODULES,
+) -> tuple[ModuleEvidence, ...]:
+    """Collect per-module facts for AI-generated responsibility explanations.
+
+    Modules are grouped with the same ``key_fn`` used by the architecture
+    views. Function importance is ranked by call-graph in-degree when a
+    call graph is available, so central functions surface first.
+    """
+    in_degree: dict[str, int] = {}
+    if call_graph is not None:
+        in_degree = {nid: call_graph.in_degree(nid) for nid in call_graph.nodes}
+
+    groups: dict[str, list] = {}
+    for parsed in analysis.files:
+        groups.setdefault(key_fn(parsed.file_path), []).append(parsed)
+
+    def is_test_module(name: str) -> bool:
+        return "test" in name.lower()
+
+    ranked = sorted(
+        groups.items(),
+        key=lambda item: (
+            is_test_module(item[0]),
+            -len(item[1]),
+            item[0],
+        ),
+    )
+
+    import_roots = build_import_roots(analysis)
+    internal_roots = collect_internal_roots(analysis)
+    report = entry_report
+
+    modules: list[ModuleEvidence] = []
+    for name, parsed_files in ranked[:max_modules]:
+        file_paths = sorted(p.file_path for p in parsed_files)
+        module_files = set(file_paths)
+
+        functions: list[tuple[int, ModuleFunction]] = []
+        classes: list[str] = []
+        import_counts: Counter[str] = Counter()
+        for parsed in parsed_files:
+            for cls in parsed.classes:
+                classes.append(cls.name)
+                for method in cls.methods:
+                    functions.append(
+                        (
+                            -in_degree.get(
+                                f"{method.file_path}::{cls.name}.{method.name}", 0
+                            ),
+                            ModuleFunction(
+                                name=f"{cls.name}.{method.name}",
+                                file_path=method.file_path,
+                                line_number=method.start_line,
+                                signature=method.signature,
+                            ),
+                        )
+                    )
+            for fn in parsed.functions:
+                if fn.class_name:
+                    continue  # methods already added via their class
+                functions.append(
+                    (
+                        -in_degree.get(f"{fn.file_path}::{fn.name}", 0),
+                        ModuleFunction(
+                            name=fn.name,
+                            file_path=fn.file_path,
+                            line_number=fn.start_line,
+                            signature=fn.signature,
+                        ),
+                    )
+                )
+            for imp in parsed.imports:
+                if not imp.module:
+                    continue
+                root = imp.module.split(".", 1)[0]
+                if root in sys.stdlib_module_names or root in internal_roots:
+                    continue
+                import_counts[imp.module] += 1
+
+        functions.sort(key=lambda item: (item[0], item[1].file_path, item[1].line_number))
+        module_functions = tuple(fn for _, fn in functions[:_MAX_MODULE_FUNCTIONS])
+
+        entry_points: list[str] = []
+        if report is not None:
+            for ep in report.entries:
+                if ep.file_path in module_files:
+                    entry_points.append(
+                        f"{ep.file_path}:{ep.line_number} [{ep.kind}] {ep.name}"
+                    )
+
+        external_calls: list[str] = []
+        seen_calls: set[str] = set()
+        for site in call_sites:
+            if site.caller_file not in module_files or site.callee_id is not None:
+                continue
+            category, module_name = classify_unresolved_call(
+                site, import_roots=import_roots, internal_roots=internal_roots
+            )
+            if category is None:
+                continue
+            label = f"{category}: {module_name or site.callee_name} ({site.caller_file}:{site.line_number})"
+            if label not in seen_calls:
+                seen_calls.add(label)
+                external_calls.append(label)
+            if len(external_calls) >= _MAX_MODULE_EXTERNAL_CALLS:
+                break
+
+        modules.append(
+            ModuleEvidence(
+                name=name,
+                files=tuple(file_paths[:_MAX_MODULE_FILES]),
+                functions=module_functions,
+                classes=tuple(sorted(set(classes))[:12]),
+                imports=tuple(
+                    mod for mod, _ in import_counts.most_common(_MAX_MODULE_IMPORTS)
+                ),
+                entry_points=tuple(entry_points[:_MAX_MODULE_ENTRY_POINTS]),
+                external_calls=tuple(external_calls),
+            )
+        )
+    return tuple(modules)

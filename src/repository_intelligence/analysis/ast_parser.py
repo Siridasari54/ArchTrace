@@ -154,7 +154,8 @@ class PythonASTParser:
         """Format positional, vararg, keyword-only, and kwarg parameters cleanly."""
         formatted: list[str] = []
 
-        positional = list(args_node.posonlyargs) + list(args_node.args)
+        posonly = list(args_node.posonlyargs)
+        positional = posonly + list(args_node.args)
         defaults = list(args_node.defaults)
         num_without_default = len(positional) - len(defaults)
 
@@ -165,9 +166,13 @@ class PythonASTParser:
                 else None
             )
             formatted.append(self._format_arg(arg, default_node=default_node))
+            if posonly and idx == len(posonly) - 1:
+                formatted.append("/")
 
         if args_node.vararg is not None:
             formatted.append(self._format_arg(args_node.vararg, prefix="*"))
+        elif args_node.kwonlyargs:
+            formatted.append("*")
 
         for kw_arg, kw_default in zip(args_node.kwonlyargs, args_node.kw_defaults):
             formatted.append(self._format_arg(kw_arg, default_node=kw_default))

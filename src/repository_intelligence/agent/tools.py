@@ -3,15 +3,23 @@
 from __future__ import annotations
 
 import json
+from collections import Counter
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import networkx as nx
 from langchain_core.tools import BaseTool, tool
 
 from repository_intelligence.agent.doc_tool import build_documentation_tools
+from repository_intelligence.analysis.entry_points import detect_entry_points
 from repository_intelligence.core.exceptions import RepositoryIntelligenceError
-from repository_intelligence.core.models import RepositoryAnalysisResult
+from repository_intelligence.core.models import (
+    CollectedFile,
+    RepositoryAnalysisResult,
+    RepositoryIngestionResult,
+    RepositoryRef,
+    RepositoryTree,
+)
 from repository_intelligence.ingestion.file_reader import SafeFileReader
 from repository_intelligence.services.code_intelligence_service import (
     CodeIntelligenceService,
@@ -31,6 +39,7 @@ class RepositoryToolContext:
     code_service: CodeIntelligenceService
     dependency_service: DependencyService
     file_reader: SafeFileReader
+    call_sites: tuple = ()
 
 
 def build_repository_tools(context: RepositoryToolContext) -> list[BaseTool]:
@@ -280,7 +289,122 @@ def build_repository_tools(context: RepositoryToolContext) -> list[BaseTool]:
             indent=2,
         )
 
+    @tool
+    def get_repo_overview() -> str:
+        """Summarize repository layout, top-level modules, key files, entry points, and coverage."""
+        try:
+            dir_counts: Counter[str] = Counter()
+            for parsed in context.analysis.files:
+                parts = PurePosixPath(parsed.file_path).parts
+                dir_counts[parts[0] if len(parts) > 1 else "(root)"] += 1
+            central = sorted(
+                (
+                    (context.file_graph.in_degree(n), str(n))
+                    for n in context.file_graph.nodes()
+                ),
+                key=lambda item: (-item[0], item[1]),
+            )[:8]
+            mini_ing = _minimal_ingestion(context)
+            entries = detect_entry_points(mini_ing, settings=context.code_service.settings)
+            return json.dumps(
+                {
+                    "repository": context.repository_slug,
+                    "stats": {
+                        "python_files": context.analysis.stats.total_files,
+                        "functions": context.analysis.stats.total_functions,
+                        "classes": context.analysis.stats.total_classes,
+                        "imports": context.analysis.stats.total_imports,
+                    },
+                    "top_level_directories": dict(dir_counts.most_common(12)),
+                    "most_imported_files": [
+                        {"file_path": p, "imported_by_count": deg}
+                        for deg, p in central
+                    ],
+                    "entry_points": [
+                        {
+                            "kind": e.kind,
+                            "name": e.name,
+                            "file_path": e.file_path,
+                            "line_number": e.line_number,
+                            "confidence": e.confidence,
+                            "detail": e.detail,
+                        }
+                        for e in entries.entries[:15]
+                    ],
+                },
+                indent=2,
+            )
+        except Exception as exc:
+            return json.dumps({"error": f"get_repo_overview failed: {exc}"})
+
+    @tool
+    def list_entry_points() -> str:
+        """List detected routes, LangGraph workflows, CLI commands, and startup entry points."""
+        try:
+            mini_ing = _minimal_ingestion(context)
+            report = detect_entry_points(mini_ing, settings=context.code_service.settings)
+            return json.dumps(
+                {
+                    "count": len(report.entries),
+                    "entry_points": [
+                        {
+                            "kind": e.kind,
+                            "name": e.name,
+                            "file_path": e.file_path,
+                            "line_number": e.line_number,
+                            "confidence": e.confidence,
+                            "detail": e.detail,
+                            "target_functions": list(e.target_functions),
+                            "flow_edges": list(e.flow_edges),
+                        }
+                        for e in report.entries[:25]
+                    ],
+                },
+                indent=2,
+            )
+        except Exception as exc:
+            return json.dumps({"error": f"list_entry_points failed: {exc}"})
+
+    @tool
+    def search_code(query: str, max_results: int = 20) -> str:
+        """Case-insensitive substring search across Python files in the connected repository.
+
+        Args:
+            query: Literal text or identifier to locate (routes, error strings, configs, etc.).
+            max_results: Maximum matching lines to return (1 to 40).
+        """
+        needle = query.strip()
+        if not needle:
+            return json.dumps({"count": 0, "matches": []})
+        cap = max(1, min(40, int(max_results)))
+        needle_lower = needle.lower()
+        hits: list[dict[str, object]] = []
+        total = 0
+        for parsed in context.analysis.files:
+            try:
+                data = context.file_reader.read_file(context.repo_path, parsed.file_path)
+            except RepositoryIntelligenceError:
+                continue
+            for line_no, line in enumerate(data.content.splitlines(), start=1):
+                if needle_lower in line.lower():
+                    total += 1
+                    if len(hits) < cap:
+                        hits.append(
+                            {
+                                "file_path": data.relative_path,
+                                "line_number": line_no,
+                                "text": line.strip()[:180],
+                            }
+                        )
+        return json.dumps(
+            {"count": total, "truncated": total > len(hits), "matches": hits},
+            indent=2,
+        )
+
     tools = [
+        get_repo_overview,
+        list_entry_points,
+        search_code,
         search_symbol,
         find_references,
         get_file_content,
@@ -292,3 +416,26 @@ def build_repository_tools(context: RepositoryToolContext) -> list[BaseTool]:
     ]
     tools.extend(build_documentation_tools(context))
     return tools
+
+
+def _minimal_ingestion(context: RepositoryToolContext) -> RepositoryIngestionResult:
+    """Construct a lightweight RepositoryIngestionResult from an active tool context."""
+    from repository_intelligence.ingestion.repository_tree import RepositoryTreeGenerator
+
+    paths = [f.file_path for f in context.analysis.files]
+    files = tuple(CollectedFile(relative_path=p, size_bytes=0) for p in paths)
+    owner, _, name = context.repository_slug.partition("__")
+    tree: RepositoryTree = RepositoryTreeGenerator().build_from_paths(
+        name or context.repository_slug, paths
+    )
+    return RepositoryIngestionResult(
+        repository=RepositoryRef(
+            raw_url=f"local://{context.repository_slug}",
+            normalized_url=f"local://{context.repository_slug}",
+            owner=owner or "repo",
+            name=name or context.repository_slug,
+        ),
+        local_path=context.repo_path,
+        files=files,
+        tree=tree,
+    )

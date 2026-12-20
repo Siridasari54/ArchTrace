@@ -63,6 +63,12 @@ def connect_repository(
             "entry_points_report",
             "symbol_explain_cache",
             "hotspots_result",
+            "arch_bundle",
+            "module_responsibilities",
+            "modules_force_refresh",
+            "feature_bundle",
+            "feature_understanding",
+            "features_force_refresh",
         ):
             st.session_state.pop(key, None)
         st.success(
@@ -138,3 +144,19 @@ def page_header(title: str, description: str) -> None:
     """Render a consistent page title and short description."""
     st.header(title)
     st.caption(description)
+
+
+def open_in_code_explorer(file_path: str) -> None:
+    """Jump to the Code Explorer page with a file pre-selected."""
+    st.session_state["explorer_file"] = file_path
+    # Must match the "Code Explorer" option label in app.NAVIGATION_SECTIONS.
+    st.session_state["nav_section"] = "📄  Code Explorer"
+    st.rerun()
+
+
+def open_in_execution_flow(node_id: str | None = None) -> None:
+    """Jump to the Execution Flow page, optionally pre-selecting a function."""
+    if node_id:
+        st.session_state["flow_target_fn"] = node_id
+    st.session_state["nav_section"] = "🔀  Execution Flow"
+    st.rerun()

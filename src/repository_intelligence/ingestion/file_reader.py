@@ -35,6 +35,12 @@ class SafeFileReader:
             repo_root_resolved, relative_path
         )
 
+        normalized_rel = resolved_target.relative_to(repo_root_resolved).as_posix()
+        if self._settings.is_blocked_file(normalized_rel):
+            raise InvalidRepositoryPathError(
+                f"Access to sensitive file '{relative_path}' is blocked."
+            )
+
         if not resolved_target.exists():
             raise RepositoryFileNotFoundError(
                 f"File does not exist in repository: {relative_path}"
@@ -77,7 +83,6 @@ class SafeFileReader:
                 f"{self._settings.default_encoding}: {exc}"
             ) from exc
 
-        normalized_rel = resolved_target.relative_to(repo_root_resolved).as_posix()
         return FileContent(
             relative_path=normalized_rel,
             content=content,

@@ -45,7 +45,9 @@ class RepositoryService:
         """Execute the full Phase 1 ingestion pipeline for a GitHub repository URL."""
         repo_ref = self._cloner.validate_url(repo_url)
         local_path = self._cloner.clone(repo_ref, reuse_existing=reuse_existing)
-        files, skipped_count = self._file_collector.collect_with_stats(local_path)
+        files, skipped_count, coverage = self._file_collector.collect_with_coverage(
+            local_path
+        )
         tree = self._tree_generator.build_from_paths(
             repo_ref.name,
             [item.relative_path for item in files],
@@ -64,6 +66,7 @@ class RepositoryService:
             files=tuple(files),
             tree=tree,
             skipped_files_count=skipped_count,
+            coverage=coverage,
         )
 
     def read_file(self, repo_path: Path | str, relative_path: str | Path) -> FileContent:

@@ -153,3 +153,122 @@ def test_agent_enforces_max_steps_limit_and_handles_unknown_tool(
     assert len(result.steps) == 2
     assert "Unknown tool" in result.steps[0].result_summary
     assert result.answer.direct_answer == "Stopped after reaching step limit."
+
+
+def test_agent_injects_repo_snapshot_and_uses_json_fallback_when_schema_rejected(
+    tmp_path: Path,
+) -> None:
+    """Covers A1 (snapshot), A2 (rate limit doesn't poison schema), A3 (JSON fallback)."""
+    ctx = _create_tool_context(tmp_path)
+
+    class _SchemaRejectingLLM:
+        def __init__(self) -> None:
+            self.calls = 0
+            self.system_contents: list[str] = []
+
+        def bind_tools(self, tools: list[Any]) -> _SchemaRejectingLLM:
+            return self
+
+        def with_structured_output(self, schema: Any) -> Any:
+            class _Boom:
+                def invoke(self, _msgs: list[BaseMessage]) -> Any:
+                    raise RuntimeError("Provider does not support structured json_schema")
+
+            return _Boom()
+
+        def invoke(self, messages: list[BaseMessage]) -> AIMessage:
+            self.calls += 1
+            if messages:
+                self.system_contents.append(str(messages[0].content))
+            if self.calls == 1:
+                return AIMessage(content="Investigated.")
+            return AIMessage(
+                content=(
+                    '```json\n'
+                    '{"direct_answer": "See services/auth.py:3.", '
+                    '"investigation_summary": "", '
+                    '"evidence": [{"file_path": "services/auth.py", "line_number": 3, '
+                    '"symbol": "authenticate", "detail": "Defines authenticate"}], '
+                    '"limitations": "Python AST only."}\n'
+                    '```'
+                )
+            )
+
+    llm = _SchemaRejectingLLM()
+    agent = RepositoryInvestigationAgent(RepositorySettings(), llm=llm)
+    result = agent.ask("Where is auth?", context=ctx)
+
+    # A1: Snapshot includes top-level directories and README availability.
+    assert "Top-level folders:" in llm.system_contents[0]
+    assert "services" in llm.system_contents[0]
+    assert "README.md" in llm.system_contents[0]
+    # A3: Validated JSON answer preserves structured evidence.
+    assert agent._structured_output_failed is True
+    assert result.answer.evidence
+    assert result.answer.evidence[0].file_path == "services/auth.py"
+    assert result.answer.evidence[0].line_number == 3
+    assert "snapshot" in result.answer.investigation_summary.lower()
+
+
+def test_overview_question_answered_directly_without_tool_calls(
+    tmp_path: Path,
+) -> None:
+    """Broad questions use cached knowledge + one structured call."""
+    ctx = _create_tool_context(tmp_path)
+    expected_answer = AgentAnswer(
+        direct_answer="A small demo app that authenticates users.",
+        investigation_summary="Answered directly from repository snapshot.",
+        evidence=[],
+        limitations="",
+    )
+    fake_llm = _FakeToolCallingLLM(script=[], final_answer=expected_answer)
+
+    agent = RepositoryInvestigationAgent(RepositorySettings(), llm=fake_llm)
+    result = agent.ask("Explain the overall architecture of this project.", context=ctx)
+
+    assert result.answer.direct_answer.startswith("A small demo app")
+    assert result.steps == []
+    assert result.tool_ms == 0.0
+    assert result.total_ms > 0
+    # No tool-investigation LLM rounds happened.
+    assert fake_llm.invocations == []
+    assert fake_llm.structured_invocations
+
+
+def test_repo_knowledge_is_cached_across_questions(tmp_path: Path) -> None:
+    """Second ask() reuses the knowledge digest instead of rebuilding it."""
+    from repository_intelligence.agent import repo_knowledge
+
+    repo_knowledge.clear_repo_knowledge_cache()
+    ctx = _create_tool_context(tmp_path)
+    expected_answer = AgentAnswer(
+        direct_answer="ok", investigation_summary="", evidence=[], limitations=""
+    )
+    fake_llm = _FakeToolCallingLLM(script=[], final_answer=expected_answer)
+    agent = RepositoryInvestigationAgent(RepositorySettings(), llm=fake_llm)
+
+    first = agent.ask("What does this project do?", context=ctx)
+    second = agent.ask("Explain the overall architecture.", context=ctx)
+
+    assert first.retrieval_ms >= 0
+    # First build does real work; cached second build is ~0ms.
+    assert second.retrieval_ms <= first.retrieval_ms + 50
+    repo_knowledge.clear_repo_knowledge_cache()
+
+
+def test_invoke_with_retry_retries_rate_limits_then_succeeds() -> None:
+    from repository_intelligence.agent.llm import invoke_with_retry
+
+    attempts = 0
+    waits: list[float] = []
+
+    def flaky() -> str:
+        nonlocal attempts
+        attempts += 1
+        if attempts < 2:
+            raise RuntimeError("Error code: 429 - rate limit exceeded, try again in 0.5s")
+        return "ok"
+
+    assert invoke_with_retry(flaky, max_attempts=3, sleep_fn=waits.append) == "ok"
+    assert attempts == 2
+    assert waits == [0.5]

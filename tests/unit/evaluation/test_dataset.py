@@ -2,11 +2,18 @@
 
 from __future__ import annotations
 
-from evaluation.dataset import CATEGORIES, QUESTIONS
+from evaluation.dataset import (
+    CATEGORIES,
+    DATASETS,
+    GENERIC_QUESTIONS,
+    QUESTIONS,
+    TASK_BOARD_QUESTIONS,
+    questions_for_repo,
+)
 
 
 def test_dataset_has_target_size() -> None:
-    assert 20 <= len(QUESTIONS) <= 30
+    assert len(QUESTIONS) >= 40
 
 
 def test_question_ids_are_unique() -> None:
@@ -32,3 +39,17 @@ def test_honesty_questions_expect_unknown() -> None:
     honesty = [q for q in QUESTIONS if q.category == "honesty"]
     assert honesty
     assert all(q.expect_unknown for q in honesty)
+
+
+def test_all_datasets_have_unique_ids_and_known_categories() -> None:
+    for name, questions in DATASETS.items():
+        ids = [q.id for q in questions]
+        assert len(ids) == len(set(ids)), name
+        for question in questions:
+            assert question.category in CATEGORIES, (name, question.id)
+
+
+def test_questions_for_repo_selects_dataset() -> None:
+    assert questions_for_repo("sample_repo") is QUESTIONS
+    assert questions_for_repo("task_board") is TASK_BOARD_QUESTIONS
+    assert questions_for_repo("some-other-repo") is GENERIC_QUESTIONS

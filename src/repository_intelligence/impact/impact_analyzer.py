@@ -211,16 +211,30 @@ def _extract_function_map(
 
     ast_dumps: dict[str, str] = {}
     raw_args: dict[str, str] = {}
-    for stmt in tree.body:
-        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            ast_dumps[stmt.name] = ast.dump(stmt, include_attributes=False)
-            raw_args[stmt.name] = ast.unparse(stmt.args)
-        elif isinstance(stmt, ast.ClassDef):
-            for member in stmt.body:
-                if isinstance(member, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                    qname = f"{stmt.name}.{member.name}"
-                    ast_dumps[qname] = ast.dump(member, include_attributes=False)
-                    raw_args[qname] = ast.unparse(member.args)
+
+    def _walk_stmts(stmts: list[ast.stmt], class_name: str | None = None) -> None:
+        for stmt in stmts:
+            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                qname = f"{class_name}.{stmt.name}" if class_name else stmt.name
+                ast_dumps[qname] = ast.dump(stmt, include_attributes=False)
+                raw_args[qname] = ast.unparse(stmt.args)
+                if class_name is None:
+                    _walk_stmts(stmt.body, None)
+            elif isinstance(stmt, ast.ClassDef) and class_name is None:
+                _walk_stmts(stmt.body, stmt.name)
+            elif class_name is None:
+                for attr in ("body", "orelse", "finalbody"):
+                    child = getattr(stmt, attr, None)
+                    if isinstance(child, list):
+                        _walk_stmts(child, None)
+                for handler in getattr(stmt, "handlers", None) or ():
+                    if isinstance(handler, ast.ExceptHandler):
+                        _walk_stmts(handler.body, None)
+                for case in getattr(stmt, "cases", None) or ():
+                    if isinstance(getattr(case, "body", None), list):
+                        _walk_stmts(case.body, None)
+
+    _walk_stmts(tree.body)
 
     result: dict[str, tuple[FunctionInfo, str, str]] = {}
     for fn in parsed.functions:
@@ -384,6 +398,7 @@ def check_caller_compatibility(
                         call_line=caller.call_line,
                         callee_name=chg.qualified_name,
                         reason="Signature has breaking changes; verify caller arguments.",
+                        verified=False,
                     )
                 )
                 continue
@@ -398,6 +413,7 @@ def check_caller_compatibility(
                         call_line=caller.call_line,
                         callee_name=chg.qualified_name,
                         reason="Uses *args/**kwargs unpacking; verify updated signature.",
+                        verified=False,
                     )
                 )
                 continue

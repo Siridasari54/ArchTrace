@@ -14,6 +14,7 @@ from __future__ import annotations
 import argparse
 import sys
 import tempfile
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -32,7 +33,7 @@ from repository_intelligence.services.code_intelligence_service import (
 )
 from repository_intelligence.services.dependency_service import DependencyService
 
-from evaluation.dataset import QUESTIONS, EvalQuestion
+from evaluation.dataset import EvalQuestion, questions_for_repo
 from evaluation.scorer import AnswerScore, score_answer, summarize
 
 DEFAULT_REPO = (
@@ -42,11 +43,16 @@ DEFAULT_REPO = (
 
 @dataclass(frozen=True, slots=True)
 class EvalRow:
-    """One evaluated question with its score and answer preview."""
+    """One evaluated question with its score, timing, and answer preview."""
 
     question: EvalQuestion
     score: AnswerScore
     answer_preview: str
+    latency_ms: float = 0.0
+    llm_ms: float = 0.0
+    tool_ms: float = 0.0
+    retrieval_ms: float = 0.0
+    total_ms: float = 0.0
     error: str = ""
 
 
@@ -63,10 +69,10 @@ class EvalReport:
         lines = [
             f"# RepoMind Agent Evaluation — {self.repository_slug}",
             "",
-            "Dataset: 24 fixed questions targeting the bundled sample_repo fixture.",
+            f"Dataset: {len(self.rows)} fixed questions for this repository.",
             "Scores are heuristic (keyword coverage, citation validity, evidence",
-            "support, honesty). They measure grounding on one known codebase and",
-            "do not prove general accuracy.",
+            "support, honesty, latency). They measure grounding on known",
+            "codebases and do not prove general accuracy.",
             "",
             "| Metric | Value |",
             "|---|---:|",
@@ -125,7 +131,7 @@ def run_evaluation(
         root, repository_slug=ingestion.repository.slug
     )
     file_graph = dep_service.build_file_dependency_graph(analysis)
-    call_graph, _ = dep_service.build_call_graph(root, analysis)
+    call_graph, call_sites = dep_service.build_call_graph(root, analysis)
     context = RepositoryToolContext(
         repo_path=root,
         repository_slug=ingestion.repository.slug,
@@ -135,6 +141,7 @@ def run_evaluation(
         code_service=code_service,
         dependency_service=dep_service,
         file_reader=SafeFileReader(settings),
+        call_sites=call_sites,
     )
     agent_impl = agent or RepositoryInvestigationAgent(settings)
 
@@ -142,21 +149,41 @@ def run_evaluation(
         f.relative_path: _line_count(root / f.relative_path)
         for f in ingestion.files
     }
-    questions = QUESTIONS[:limit] if limit else QUESTIONS
+    questions = questions_for_repo(root.name)
+    if limit:
+        questions = questions[:limit]
     rows: list[EvalRow] = []
     for question in questions:
         rows.append(_evaluate_one(agent_impl, question, context, repo_files))
 
     scored = [(row.question, row.score) for row in rows]
+    metrics = summarize(scored)
+    metrics.update(_latency_metrics(rows))
     return EvalReport(
         rows=tuple(rows),
-        metrics=summarize(scored),
+        metrics=metrics,
         repository_slug=ingestion.repository.slug,
     )
 
 
+def _latency_metrics(rows: list[EvalRow]) -> dict[str, float]:
+    """Aggregate per-question wall-clock, LLM, and tool timings."""
+    answered = [r for r in rows if not r.error]
+    if not answered:
+        return {}
+    n = len(answered)
+    return {
+        "avg_latency_ms": sum(r.latency_ms for r in answered) / n,
+        "avg_llm_ms": sum(r.llm_ms for r in answered) / n,
+        "avg_tool_ms": sum(r.tool_ms for r in answered) / n,
+        "avg_retrieval_ms": sum(r.retrieval_ms for r in answered) / n,
+        "avg_total_ms": sum(r.total_ms for r in answered) / n,
+    }
+
+
 def _evaluate_one(agent, question, context, repo_files) -> EvalRow:
-    """Ask one question and score the resulting answer."""
+    """Ask one question, time it, and score the resulting answer."""
+    started = time.perf_counter()
     try:
         result = agent.ask(question.question, context=context)
     except Exception as exc:  # noqa: BLE001 - record and continue evaluation
@@ -164,8 +191,10 @@ def _evaluate_one(agent, question, context, repo_files) -> EvalRow:
             question=question,
             score=AnswerScore(0, 0, 0, 0, 0, 0, 0),
             answer_preview="",
+            latency_ms=(time.perf_counter() - started) * 1000,
             error=str(exc),
         )
+    latency_ms = (time.perf_counter() - started) * 1000
     answer_text = result.answer.direct_answer
     score = score_answer(
         question,
@@ -177,6 +206,11 @@ def _evaluate_one(agent, question, context, repo_files) -> EvalRow:
         question=question,
         score=score,
         answer_preview=answer_text[:120].replace("\n", " "),
+        latency_ms=latency_ms,
+        llm_ms=getattr(result, "llm_ms", 0.0),
+        tool_ms=getattr(result, "tool_ms", 0.0),
+        retrieval_ms=getattr(result, "retrieval_ms", 0.0),
+        total_ms=getattr(result, "total_ms", 0.0),
     )
 
 

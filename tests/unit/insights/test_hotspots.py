@@ -113,7 +113,11 @@ def test_analyze_deepens_shallow_clone(tmp_path: Path, monkeypatch) -> None:
     )
     monkeypatch.setattr(shutil, "which", lambda _: "git")
 
-    result = GitHotspotAnalyzer(max_commits=10).analyze(root)
+    # Default analyze() must NOT run blocking network fetches.
+    GitHotspotAnalyzer(max_commits=10).analyze(root)
+    assert not any(args[0] == "fetch" for args in calls)
+
+    result = GitHotspotAnalyzer(max_commits=10).analyze(root, deepen=True)
 
     assert any(args[0] == "fetch" and "--deepen" in args for args in calls)
     assert result.hotspots[0].file_path == "src/a.py"

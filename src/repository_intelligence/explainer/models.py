@@ -24,6 +24,16 @@ class KeyFunction:
 
 
 @dataclass(frozen=True, slots=True)
+class KeyClass:
+    """A notable class with its location and method count."""
+
+    name: str
+    file_path: str
+    line_number: int
+    method_count: int = 0
+
+
+@dataclass(frozen=True, slots=True)
 class ProjectEvidence:
     """Structured, repository-grounded facts used to explain a project."""
 
@@ -43,6 +53,33 @@ class ProjectEvidence:
     key_functions: tuple[KeyFunction, ...] = field(default_factory=tuple)
     important_files: tuple[ImportantFile, ...] = field(default_factory=tuple)
     module_dependency_edges: int = 0
+    key_classes: tuple[KeyClass, ...] = field(default_factory=tuple)
+    execution_flows: tuple[str, ...] = field(default_factory=tuple)
+    module_connections: tuple[str, ...] = field(default_factory=tuple)
+    notable_imports: tuple[tuple[str, int], ...] = field(default_factory=tuple)
+
+
+@dataclass(frozen=True, slots=True)
+class ModuleFunction:
+    """A key function inside a module, with location and signature."""
+
+    name: str
+    file_path: str
+    line_number: int
+    signature: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class ModuleEvidence:
+    """Verified facts about one repository module for responsibility text."""
+
+    name: str
+    files: tuple[str, ...] = field(default_factory=tuple)
+    functions: tuple[ModuleFunction, ...] = field(default_factory=tuple)
+    classes: tuple[str, ...] = field(default_factory=tuple)
+    imports: tuple[str, ...] = field(default_factory=tuple)
+    entry_points: tuple[str, ...] = field(default_factory=tuple)
+    external_calls: tuple[str, ...] = field(default_factory=tuple)
 
 
 @dataclass(frozen=True, slots=True)

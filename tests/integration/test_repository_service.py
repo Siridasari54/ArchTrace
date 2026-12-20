@@ -59,7 +59,7 @@ class TestRepositoryServiceIntegration:
         def fake_git_clone(
             cmd: list[str], **kwargs: object
         ) -> subprocess.CompletedProcess[str]:
-            assert cmd[:4] == ["git", "clone", "--depth", "1"]
+            assert cmd[:4] == ["git", "clone", "--depth", "20"]
             assert cmd[4] == "--"
             assert cmd[5] == "https://github.com/octocat/sample-project.git"
             assert kwargs.get("shell") is False

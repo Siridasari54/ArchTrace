@@ -124,7 +124,7 @@ class TestRepositoryCloning:
             "git",
             "clone",
             "--depth",
-            "1",
+            str(settings.clone_depth),
             "--",
             "https://github.com/octocat/sample-project.git",
             str(expected_target),
@@ -178,7 +178,7 @@ class TestRepositoryCloning:
 
         monkeypatch.setattr(subprocess, "run", fake_run)
 
-        with pytest.raises(RepositoryCloneError, match="exit code 128"):
+        with pytest.raises(RepositoryCloneError, match="not found or not accessible"):
             cloner.clone(repo_ref)
 
         assert not (clone_base / "octocat__broken-repo").exists()
@@ -219,3 +219,47 @@ class TestRepositoryCloning:
 
         with pytest.raises(RepositoryCloneError, match="source-code package"):
             cloner.resolve_target_path(repo_ref)
+
+    def test_reports_rate_limit_errors_clearly(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        clone_base = tmp_path / "repos"
+        cloner = RepositoryCloner(RepositorySettings(clone_base_dir=clone_base))
+        repo_ref = cloner.validate_url("https://github.com/octocat/rate-limited")
+
+        monkeypatch.setattr("shutil.which", lambda _: "git")
+
+        def fake_run(cmd: list[str], **_: object) -> subprocess.CompletedProcess[str]:
+            return subprocess.CompletedProcess(
+                args=cmd,
+                returncode=128,
+                stdout="",
+                stderr="remote: error: API rate limit exceeded for 1.2.3.4.",
+            )
+
+        monkeypatch.setattr(subprocess, "run", fake_run)
+
+        with pytest.raises(RepositoryCloneError, match="rate limit"):
+            cloner.clone(repo_ref)
+
+    def test_reports_missing_or_private_repository_clearly(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        clone_base = tmp_path / "repos"
+        cloner = RepositoryCloner(RepositorySettings(clone_base_dir=clone_base))
+        repo_ref = cloner.validate_url("https://github.com/octocat/private-repo")
+
+        monkeypatch.setattr("shutil.which", lambda _: "git")
+
+        def fake_run(cmd: list[str], **_: object) -> subprocess.CompletedProcess[str]:
+            return subprocess.CompletedProcess(
+                args=cmd,
+                returncode=128,
+                stdout="",
+                stderr="fatal: repository 'https://github.com/octocat/private-repo.git/' not found",
+            )
+
+        monkeypatch.setattr(subprocess, "run", fake_run)
+
+        with pytest.raises(RepositoryCloneError, match="not found or not accessible"):
+            cloner.clone(repo_ref)

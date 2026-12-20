@@ -158,7 +158,7 @@ class RepositoryCloner:
             git_executable,
             "clone",
             "--depth",
-            "1",
+            str(max(1, self._settings.clone_depth)),
             "--",
             repo_ref.normalized_url,
             str(target_dir),
@@ -191,6 +191,24 @@ class RepositoryCloner:
         if completed.returncode != 0:
             self._cleanup_partial_clone(target_dir, existed_before)
             stderr = _sanitize_text(completed.stderr.strip())
+            lowered = stderr.lower()
+            if "rate limit" in lowered or "429" in lowered or "too many requests" in lowered:
+                raise RepositoryCloneError(
+                    "GitHub rate limit reached while cloning "
+                    f"{repo_ref.normalized_url}. Wait a few minutes and try "
+                    "again, or authenticate Git to raise the limit."
+                )
+            if (
+                "not found" in lowered
+                or "repository not found" in lowered
+                or "does not exist" in lowered
+                or "authentication failed" in lowered
+            ):
+                raise RepositoryCloneError(
+                    f"Repository not found or not accessible: "
+                    f"{repo_ref.normalized_url}. Check the URL and that the "
+                    "repository is public."
+                )
             detail = f": {stderr}" if stderr else ""
             raise RepositoryCloneError(
                 f"Git clone failed with exit code {completed.returncode}{detail}"

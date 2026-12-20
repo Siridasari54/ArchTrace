@@ -1,4 +1,4 @@
-"""Change Impact Analysis page: Git diff and manual impact workflows."""
+"""Change Impact Analysis page: PR/diff-first commit, unified diff, and manual simulation."""
 
 from __future__ import annotations
 
@@ -12,11 +12,13 @@ from repository_intelligence import (
     RepositoryIngestionResult,
     RepositoryService,
 )
+from repository_intelligence.impact.git_diff import list_git_commits
 
-from ui.common import get_or_build_graphs, page_header
+from ui.common import get_or_build_graphs
 from ui.impact_manual import render_manual_mode
 from ui.impact_report import render_impact_report
 from ui.insights import render_hotspots_panel
+from ui.theme import render_page_header
 
 
 def render_change_impact(
@@ -26,14 +28,15 @@ def render_change_impact(
     impact_service: ChangeImpactService,
     repo_result: RepositoryIngestionResult,
 ) -> None:
-    """Render change impact analysis plus frequently-changed-file context."""
-    page_header(
-        "Change Impact Analysis",
-        "Understand what a code change could affect before you make it.",
+    """Render PR/diff-first change impact analysis plus Git hotspot context."""
+    render_page_header(
+        "Change Impact",
+        "PR/diff-first blast-radius analysis: breaking signatures, callers, affected tests, and risk.",
+        right_badge="PR & Diff First",
     )
 
     analyze_tab, hotspots_tab = st.tabs(
-        ["Analyze Changes", "Frequently Changed Files"]
+        ["PR / Diff Impact", "Frequently Changed Files"]
     )
     with hotspots_tab:
         render_hotspots_panel(repo_result)
@@ -59,31 +62,56 @@ def _render_analysis_controls(
     impact_service: ChangeImpactService,
     repo_result: RepositoryIngestionResult,
 ) -> None:
-    """Render the mode selector and run the selected impact analysis."""
+    """Render diff-first mode selector (Git Ref/Commit, Unified Diff, Manual)."""
     analysis, file_graph, call_graph, _ = get_or_build_graphs(
         code_service, dep_service, repo_result
     )
 
     mode = st.radio(
         "Analysis Mode",
-        options=["Git Diff Analysis", "Manual File / Function Impact"],
+        options=[
+            "Git Diff Analysis",
+            "Paste PR / Unified Diff",
+            "Manual File / Function Impact",
+        ],
         horizontal=True,
         key="impact_analysis_mode",
     )
-    st.caption(
-        "**Git Diff Analysis** compares your uncommitted working-tree changes "
-        "against the last commit (HEAD); if the tree is clean, it compares the "
-        "latest commit against the previous one. "
-        "**Manual File / Function Impact** lets you pick a file and functions "
-        "yourself, optionally pasting a baseline and modified version to compare."
-    )
     use_groq = st.checkbox(
-        "Generate Groq AI Explanation (requires GROQ_API_KEY)",
+        "Include optional Groq AI brief (requires GROQ_API_KEY)",
         value=False,
         key="impact_use_groq",
     )
 
     if mode == "Git Diff Analysis":
+        commits = list_git_commits(repo_result.local_path, limit=15)
+        base_ref: str | None = None
+        head_ref: str | None = None
+        if len(commits) >= 2:
+            labels = {
+                f"{short} ({date}) — {subj[:55]}": sha
+                for sha, short, date, subj in commits
+            }
+            label_list = list(labels)
+            c1, c2 = st.columns(2)
+            base_choice = c1.selectbox(
+                "Base commit",
+                options=["(auto: HEAD~1 or working tree)", *label_list],
+                key="impact_base_commit",
+            )
+            head_choice = c2.selectbox(
+                "Head commit",
+                options=label_list,
+                index=0,
+                key="impact_head_commit",
+            )
+            if base_choice != "(auto: HEAD~1 or working tree)":
+                base_ref = labels[base_choice]
+                head_ref = labels[head_choice]
+        else:
+            st.caption(
+                "Auto-detects uncommitted changes against HEAD, or compares HEAD~1 → HEAD when available."
+            )
         if st.button("Analyze Git Changes", type="primary"):
             with st.spinner("Inspecting Git diff and computing change impact..."):
                 report = impact_service.analyze_git_changes(
@@ -91,11 +119,39 @@ def _render_analysis_controls(
                     analysis,
                     file_graph,
                     call_graph,
+                    base_ref=base_ref,
+                    head_ref=head_ref,
+                    include_ai_explanation=use_groq,
+                )
+            st.session_state["impact_report"] = report
+    elif mode == "Paste PR / Unified Diff":
+        st.caption(
+            "Paste the output of `git diff` or a GitHub PR `.diff` patch. Applied in memory — never modifies local files."
+        )
+        diff_text = st.text_area(
+            "Unified Diff",
+            height=180,
+            placeholder="diff --git a/app.py b/app.py\n--- a/app.py\n+++ b/app.py\n@@ -1,3 +1,4 @@\n...",
+            key="impact_unified_diff_text",
+        )
+        if st.button("Analyze Unified Diff", type="primary"):
+            with st.spinner("Parsing unified diff and computing impact..."):
+                report = impact_service.analyze_unified_diff(
+                    repo_result.local_path,
+                    analysis,
+                    file_graph,
+                    call_graph,
+                    diff_text=diff_text,
                     include_ai_explanation=use_groq,
                 )
             st.session_state["impact_report"] = report
     else:
         render_manual_mode(
-            repo_service, impact_service, repo_result, analysis,
-            file_graph, call_graph, use_groq,
+            repo_service,
+            impact_service,
+            repo_result,
+            analysis,
+            file_graph,
+            call_graph,
+            use_groq,
         )

@@ -11,7 +11,7 @@ from typing import Any
 import networkx as nx
 from langchain_core.messages import HumanMessage, SystemMessage
 
-from repository_intelligence.agent.llm import create_groq_llm
+from repository_intelligence.agent.llm import create_groq_llm, invoke_with_retry
 from repository_intelligence.analysis.ast_parser import PythonASTParser
 from repository_intelligence.config.settings import RepositorySettings
 from repository_intelligence.core.exceptions import (
@@ -23,7 +23,10 @@ from repository_intelligence.core.models import (
     FunctionCallRelation,
     RepositoryAnalysisResult,
 )
-from repository_intelligence.impact.git_diff import detect_git_changes
+from repository_intelligence.impact.git_diff import (
+    detect_git_changes,
+    parse_unified_diff,
+)
 from repository_intelligence.impact.impact_analyzer import (
     assess_change_risk,
     check_caller_compatibility,
@@ -68,12 +71,58 @@ class ChangeImpactService:
         file_graph: nx.DiGraph,
         call_graph: nx.DiGraph,
         *,
+        base_ref: str | None = None,
+        head_ref: str | None = None,
         include_ai_explanation: bool = False,
     ) -> ChangeImpactReport:
         """Detect changed files via Git diff and compute full impact report."""
         root = self._validate_repo_path(repo_path)
         diff_report = detect_git_changes(
-            root, settings=self._settings, file_reader=self._file_reader
+            root,
+            settings=self._settings,
+            file_reader=self._file_reader,
+            base_ref=base_ref,
+            head_ref=head_ref,
+        )
+        if not diff_report.entries:
+            return ChangeImpactReport(
+                baseline_source=diff_report.baseline_source,
+                baseline_note=diff_report.note,
+            )
+
+        changed_functions = detect_changed_functions(
+            diff_report.entries, parser=self._ast_parser
+        )
+        changed_files = tuple(entry.file_path for entry in diff_report.entries)
+        return self._build_impact_report(
+            repo_root=root,
+            baseline_source=diff_report.baseline_source,
+            baseline_note=diff_report.note,
+            changed_files=changed_files,
+            changed_functions=changed_functions,
+            analysis=analysis,
+            file_graph=file_graph,
+            call_graph=call_graph,
+            include_ai_explanation=include_ai_explanation,
+        )
+
+    def analyze_unified_diff(
+        self,
+        repo_path: Path | str,
+        analysis: RepositoryAnalysisResult,
+        file_graph: nx.DiGraph,
+        call_graph: nx.DiGraph,
+        *,
+        diff_text: str,
+        include_ai_explanation: bool = False,
+    ) -> ChangeImpactReport:
+        """Parse a pasted unified PR/git diff in memory and compute full impact report."""
+        root = self._validate_repo_path(repo_path)
+        diff_report = parse_unified_diff(
+            diff_text,
+            root,
+            settings=self._settings,
+            file_reader=self._file_reader,
         )
         if not diff_report.entries:
             return ChangeImpactReport(
@@ -222,6 +271,8 @@ class ChangeImpactService:
                         f"{chg.file_path}::{chg.qualified_name}: {sig_change.detail}"
                     )
         for warn in caller_warnings:
+            if not warn.verified:
+                continue
             breaking_changes.append(
                 f"{warn.caller_file}:{warn.call_line} ({warn.callee_name}): {warn.reason}"
             )
@@ -326,7 +377,7 @@ class ChangeImpactService:
         messages = [
             SystemMessage(
                 content=(
-                    "You are RepoMind Change Impact Analyst. Explain the static analysis "
+                    "You are ArchTrace Change Impact Analyst. Explain the static analysis "
                     "impact report in clear developer language. Cite ONLY files, functions, "
                     "line numbers, and issues present in the JSON evidence. Clearly label "
                     "uncertain conclusions as static best-effort estimates."
@@ -342,7 +393,7 @@ class ChangeImpactService:
             ),
         ]
         try:
-            response = llm.invoke(messages)
+            response = invoke_with_retry(lambda: llm.invoke(messages))
             content = getattr(response, "content", str(response)).strip()
             return content or fallback
         except Exception as exc:

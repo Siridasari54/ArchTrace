@@ -6,7 +6,7 @@ import json
 from pathlib import Path
 from typing import Any, Sequence
 
-from repository_intelligence.agent.llm import create_groq_llm
+from repository_intelligence.agent.llm import create_groq_llm, invoke_with_retry
 from repository_intelligence.config.settings import RepositorySettings
 from repository_intelligence.core.models import (
     RepositoryAnalysisResult,
@@ -70,7 +70,7 @@ def explain_symbol(
         f"{_GUIDANCE}\n\nSymbol evidence (JSON):\n"
         f"{json.dumps(evidence, indent=2)}"
     )
-    response = llm_client.invoke(prompt)
+    response = invoke_with_retry(lambda: llm_client.invoke(prompt))
     content = getattr(response, "content", response)
     text = str(content).strip()
     if not text:

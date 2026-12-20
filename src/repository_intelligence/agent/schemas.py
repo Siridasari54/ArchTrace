@@ -67,3 +67,11 @@ class AgentRunResult(BaseModel):
         default=0.0,
         description="Total milliseconds spent executing investigation tools.",
     )
+    retrieval_ms: float = Field(
+        default=0.0,
+        description="Milliseconds spent building/fetching cached repository knowledge.",
+    )
+    total_ms: float = Field(
+        default=0.0,
+        description="Total wall-clock milliseconds for the ask() call.",
+    )

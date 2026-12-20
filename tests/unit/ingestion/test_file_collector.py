@@ -153,3 +153,24 @@ class TestFileCollector:
         collected = collector.collect(repo)
 
         assert [item.relative_path for item in collected] == ["ok.py"]
+
+    def test_collect_with_coverage_reports_honest_extension_breakdown(
+        self, tmp_path: Path
+    ) -> None:
+        repo = tmp_path / "repo"
+        repo.mkdir()
+        (repo / "app.py").write_text("x = 1\n", encoding="utf-8")
+        (repo / "ui.tsx").write_text("export const A = 1;\n", encoding="utf-8")
+        (repo / "api.ts").write_text("export const b = 2;\n", encoding="utf-8")
+        (repo / ".env").write_text("SECRET=1\n", encoding="utf-8")
+
+        collector = FileCollector()
+        collected, skipped, coverage = collector.collect_with_coverage(repo)
+
+        assert [f.relative_path for f in collected] == ["app.py"]
+        assert skipped == 3
+        assert coverage.analyzed_python_files == 1
+        assert coverage.non_python_file_count == 2
+        assert coverage.skipped_blocked_count == 1
+        assert coverage.python_share_pct == pytest.approx(33.3, abs=0.1)
+        assert dict(coverage.skipped_by_extension) == {".ts": 1, ".tsx": 1}

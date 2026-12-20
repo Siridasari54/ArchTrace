@@ -69,7 +69,7 @@ def test_report_includes_repo_stats_and_hotspots() -> None:
         ),
     )
 
-    assert "# RepoMind Report — octocat/sample" in report
+    assert "# ArchTrace Report — octocat/sample" in report
     assert "Functions: 4" in report
     assert "| 7 | 2024-01-01 | `app.py` |" in report
     assert "Change Impact Analysis" not in report

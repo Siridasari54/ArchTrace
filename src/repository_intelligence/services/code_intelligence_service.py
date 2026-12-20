@@ -215,7 +215,28 @@ class CodeIntelligenceService:
                 )
             )
 
-        references.sort(
-            key=lambda item: (item.file_path, item.line_number, item.reference_kind)
-        )
+        kind_priority = {
+            "call": 0,
+            "base_class": 1,
+            "import": 2,
+            "attribute": 3,
+            "name": 4,
+        }
+
+        def _ref_rank(item: SymbolReference) -> tuple[int, int, str, int]:
+            parts = item.file_path.replace("\\", "/").split("/")
+            fname = parts[-1]
+            is_test = int(
+                fname.startswith("test_")
+                or fname.endswith("_test.py")
+                or "tests" in parts
+            )
+            return (
+                is_test,
+                kind_priority.get(item.reference_kind, 5),
+                item.file_path,
+                item.line_number,
+            )
+
+        references.sort(key=_ref_rank)
         return references

@@ -446,7 +446,38 @@ class SQLiteMetadataStore:
                         )
                     )
 
-        matches.sort(key=lambda item: (item.file_path, item.start_line, item.name))
+        cleaned_lower = cleaned.lower()
+
+        def _rank_key(item: SymbolMatch) -> tuple[int, int, int, int, str, int]:
+            name_lower = item.name.lower()
+            if name_lower == cleaned_lower:
+                match_rank = 0
+            elif name_lower.startswith(cleaned_lower):
+                match_rank = 1
+            elif f"_{cleaned_lower}" in name_lower or f".{cleaned_lower}" in name_lower:
+                match_rank = 2
+            else:
+                match_rank = 3
+            parts = item.file_path.replace("\\", "/").split("/")
+            fname = parts[-1]
+            is_test = int(
+                fname.startswith("test_")
+                or fname.endswith("_test.py")
+                or "tests" in parts
+            )
+            kind_rank = {"class": 0, "function": 1, "method": 2}.get(
+                item.symbol_type, 3
+            )
+            return (
+                match_rank,
+                is_test,
+                kind_rank,
+                len(item.name),
+                item.file_path,
+                item.start_line,
+            )
+
+        matches.sort(key=_rank_key)
         return matches
 
     def list_repositories(self) -> list[str]:

@@ -39,7 +39,9 @@ class GitHotspotAnalyzer:
             raise ValueError("max_commits must be a positive integer.")
         self._max_commits = max_commits
 
-    def analyze(self, repo_path: Path | str) -> GitHotspotResult:
+    def analyze(
+        self, repo_path: Path | str, *, deepen: bool = False
+    ) -> GitHotspotResult:
         """Return Python files ordered by commit frequency, newest history first."""
         root = Path(repo_path).resolve()
         if not (root / ".git").exists() or shutil.which("git") is None:
@@ -47,7 +49,8 @@ class GitHotspotAnalyzer:
                 note="No Git metadata or git executable found; hotspots unavailable."
             )
 
-        self._ensure_sufficient_history(root)
+        if deepen:
+            self._ensure_sufficient_history(root)
         proc = run_git(
             root,
             "log",

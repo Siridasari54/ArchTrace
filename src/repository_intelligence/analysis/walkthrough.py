@@ -47,6 +47,23 @@ def resolve_entry_point_nodes(
     """
     file_path = entry.file_path
     matches: list[str] = []
+    targets = tuple(getattr(entry, "target_functions", ()))
+    if targets:
+        target_set = set(targets)
+        for node_id, data in graph.nodes(data=True):
+            qualified = str(data.get("qualified_name", ""))
+            name = str(data.get("name", ""))
+            if str(data.get("file_path", "")) == file_path and (
+                qualified in target_set or name in target_set
+            ):
+                matches.append(node_id)
+        if not matches:
+            for node_id, data in graph.nodes(data=True):
+                if str(data.get("name", "")) in target_set:
+                    matches.append(node_id)
+        if matches:
+            return tuple(sorted(set(matches)))
+
     for node_id, data in graph.nodes(data=True):
         if str(data.get("file_path", "")) != file_path:
             continue
@@ -93,6 +110,22 @@ def build_entry_point_walkthroughs(
             EntryPointWalkthrough(entry=entry, paths=tuple(paths[:max_paths]))
         )
     return tuple(results)
+
+
+def format_node_label(graph: nx.DiGraph, node_id: str) -> str:
+    """Return a readable ``name (file:line)`` label for a call-graph node ID.
+
+    Handles ``(cycle)`` markers and ``<module>`` pseudo-nodes; falls back to
+    the raw ID only when the node is missing from the graph.
+    """
+    clean_id = node_id.removesuffix(_CYCLE_SUFFIX)
+    data = graph.nodes.get(clean_id)
+    if data is None:
+        return node_id
+    return (
+        f"{_step_name(data)} "
+        f"({data.get('file_path', '?')}:{data.get('start_line', 1)})"
+    )
 
 
 def _path_to_steps(

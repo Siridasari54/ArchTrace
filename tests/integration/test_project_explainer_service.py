@@ -133,6 +133,45 @@ def test_project_guide_cached_separately_from_other_kinds(tmp_path: Path) -> Non
     assert explainer.calls == 2
 
 
+def test_explanation_citations_are_verified_against_repo_files(
+    tmp_path: Path,
+) -> None:
+    ingestion, analysis = _fixtures(tmp_path)
+    markdown = (
+        "## Guide\n"
+        "Entry is app.py:3.\n"
+        "Bad line app.py:999.\n"
+        "Missing ghost.py:1.\n"
+        "Basename auth.py:2 resolves uniquely.\n"
+    )
+    explainer = _FakeExplainer(content=markdown)
+    service = _service(tmp_path, explainer)
+
+    result = service.explain_project(ingestion, analysis)
+
+    assert result.ok
+    assert "app.py:3" in result.markdown
+    assert "app.py:999 (unverified)" in result.markdown
+    assert "ghost.py:1 (unverified)" in result.markdown
+    # services/auth.py is the only auth.py — the bare citation verifies.
+    assert "auth.py:2" in result.markdown
+    assert "auth.py:2 (unverified)" not in result.markdown
+
+
+def test_cached_explanation_is_reverified(tmp_path: Path) -> None:
+    ingestion, analysis = _fixtures(tmp_path)
+    markdown = "See app.py:3 and ghost.py:1.\n"
+    explainer = _FakeExplainer(content=markdown)
+    service = _service(tmp_path, explainer)
+    service.explain_project(ingestion, analysis)
+
+    # Cached results are re-verified on every read, so citations stay honest.
+    second = service.explain_project(ingestion, analysis)
+    assert second.from_cache
+    assert "app.py:3" in second.markdown
+    assert "ghost.py:1 (unverified)" in second.markdown
+
+
 def test_llm_configuration_error_is_returned_not_raised(tmp_path: Path) -> None:
     ingestion, analysis = _fixtures(tmp_path)
     explainer = _FakeExplainer(

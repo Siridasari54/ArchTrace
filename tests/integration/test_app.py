@@ -91,6 +91,7 @@ def _patch_repo_clone(
         analysis,
         *,
         file_graph=None,
+        call_graph=None,
         force_refresh=False,
     ) -> ProjectExplanation:
         return ProjectExplanation(
@@ -105,6 +106,20 @@ def _patch_repo_clone(
         "ProjectExplainerService.explain_guide",
         fake_explain_guide,
     )
+
+    def fake_explain_modules(self, *args, **kwargs) -> ProjectExplanation:
+        return ProjectExplanation(
+            markdown=(
+                "## services\nHandles authentication.\n"
+                "## models\nDefines data structures.\n"
+            )
+        )
+
+    monkeypatch.setattr(
+        "repository_intelligence.services.project_explainer_service."
+        "ProjectExplainerService.explain_module_responsibilities",
+        fake_explain_modules,
+    )
     return seed_repo, db_path
 
 
@@ -112,14 +127,17 @@ def test_app_initial_render_and_navigation() -> None:
     at = AppTest.from_file(APP_PATH, default_timeout=10).run()
 
     assert not at.exception
-    assert any("RepoMind" in title.value for title in at.title)
-    assert at.sidebar.radio[0].value == "Dashboard"
+    assert any("ArchTrace" in md.value for md in at.sidebar.markdown)
+    assert at.sidebar.radio[0].value == "🏠  Overview"
 
     for section in (
-        "Project Architecture",
-        "Ask RepoMind",
-        "Change Impact Analysis",
-        "Reports",
+        "🧩  Project Parts",
+        "✨  Feature Understanding",
+        "📄  Code Explorer",
+        "🔀  Execution Flow",
+        "💬  Ask ArchTrace",
+        "⚠️  Change Impact",
+        "📊  Reports",
     ):
         at.sidebar.radio[0].set_value(section).run()
         assert not at.exception
@@ -147,10 +165,10 @@ def test_app_connects_repository_and_views_file(
 
     assert not at.exception
     assert any(
-        "octocat/sample-app" in cap.value for cap in at.caption
+        "octocat/sample-app" in md.value for md in at.sidebar.markdown
     )
 
-    at.sidebar.radio[0].set_value("Project Architecture").run()
+    at.sidebar.radio[0].set_value("📄  Code Explorer").run()
     assert any("print('hello repomind')" in code.value for code in at.code)
 
     auth_button = next(b for b in at.button if b.label == "auth.py")
@@ -199,28 +217,48 @@ def test_app_runs_phases_2_to_5_end_to_end(
     at.sidebar.text_input[0].input("https://github.com/octocat/sample-app")
     at.sidebar.button[0].click().run()
 
-    # Dashboard: merged Project Guide + Execution Walkthrough (no Entry Points UI)
+    # Overview: only the Project Guide — no metrics, entry points, or dashboards
     assert not at.exception
     subheaders = [h.value for h in at.subheader]
-    assert any("Project Guide" in h for h in subheaders)
-    assert any("Execution Walkthrough" in h for h in subheaders)
-    assert not any("Entry Points" in h for h in subheaders)
-    assert not any("Project Explainer" in h for h in subheaders)
-    assert not any("Onboarding Guide" in h for h in subheaders)
-    assert any("What This Project Does" in e.label for e in at.expander)
+    assert subheaders == ["Project Guide"]
+    assert not at.metric
+    assert not at.expander
+    assert any(
+        "What This Project Does" in md.value for md in at.markdown
+    )
     assert any(b.label == "Regenerate guide" for b in at.button)
 
-    # Project Architecture: file browser, module diagram, flow tracer
-    at.sidebar.radio[0].set_value("Project Architecture").run()
+    # Execution Flow: workflows + call trace + code relationships
+    at.sidebar.radio[0].set_value("🔀  Execution Flow").run()
     assert not at.exception
+    flow_subheaders = [h.value for h in at.subheader]
+    assert "Application Workflows" in flow_subheaders
+    assert "Workflow Details" in flow_subheaders
+    assert "Technical Call Trace" in flow_subheaders
+    assert "Advanced Code Relationships" in flow_subheaders
     assert any(s.key == "flow_target_fn" for s in at.selectbox)
+
+    # Code Explorer: file browser and source viewer
+    at.sidebar.radio[0].set_value("📄  Code Explorer").run()
+    assert not at.exception
     auth_button = next(b for b in at.button if b.label == "auth.py")
     auth_button.click().run()
     assert not at.exception
     assert any("def authenticate()" in code.value for code in at.code)
 
-    # Ask RepoMind: agent Q&A plus per-symbol AI explanation
-    at.sidebar.radio[0].set_value("Ask RepoMind").run()
+    # Project Parts: architecture flows + module responsibilities
+    at.sidebar.radio[0].set_value("🧩  Project Parts").run()
+    assert not at.exception
+    parts_subheaders = [h.value for h in at.subheader]
+    assert "Application Architecture" in parts_subheaders
+    assert "Module Responsibilities" in parts_subheaders
+
+    # Feature Understanding renders without errors
+    at.sidebar.radio[0].set_value("✨  Feature Understanding").run()
+    assert not at.exception
+
+    # Ask ArchTrace: agent Q&A plus per-symbol AI explanation
+    at.sidebar.radio[0].set_value("💬  Ask ArchTrace").run()
     assert not at.exception
     assert any(
         b.label == "Explain this symbol with AI" for b in at.button
@@ -242,8 +280,8 @@ def test_app_runs_phases_2_to_5_end_to_end(
         for md in at.markdown
     )
 
-    # Change Impact Analysis (Manual Mode) + hotspots tab
-    at.sidebar.radio[0].set_value("Change Impact Analysis").run()
+    # Change Impact (Manual Mode) + hotspots tab
+    at.sidebar.radio[0].set_value("⚠️  Change Impact").run()
     assert not at.exception
     mode_radio = next(r for r in at.radio if r.key == "impact_analysis_mode")
     mode_radio.set_value("Manual File / Function Impact").run()
@@ -257,7 +295,7 @@ def test_app_runs_phases_2_to_5_end_to_end(
     assert any("pytest tests/test_auth.py" in code.value for code in at.code)
 
     # Reports
-    at.sidebar.radio[0].set_value("Reports").run()
+    at.sidebar.radio[0].set_value("📊  Reports").run()
     assert not at.exception
     assert any(
         b.label == "Download Markdown Report" for b in at.download_button

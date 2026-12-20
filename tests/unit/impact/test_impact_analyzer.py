@@ -5,6 +5,7 @@ from __future__ import annotations
 from repository_intelligence.core.models import FunctionCallRelation
 from repository_intelligence.impact.impact_analyzer import (
     assess_change_risk,
+    check_caller_compatibility,
     compare_function_signatures,
     detect_changed_functions,
 )
@@ -139,3 +140,95 @@ def test_assess_change_risk_computes_explainable_score() -> None:
     )
     assert low_risk.level == "Low"
     assert low_risk.score == 0
+
+
+def _breaking_change() -> ChangedFunctionInfo:
+    return ChangedFunctionInfo(
+        name="calculate",
+        qualified_name="calculate",
+        file_path="payroll.py",
+        change_type="modified",
+        new_parameters=("a: int", "b: int"),
+        signature_changes=(
+            SignatureChange("added_required_parameter", "Added b", True),
+        ),
+    )
+
+
+def test_caller_warnings_marked_unverified_when_call_site_not_found() -> None:
+    chg = _breaking_change()
+    caller = FunctionCallRelation("app.py::main", "main", "app.py", 1, 3)
+    sources = {"app.py": "def main():\n    pass\n"}
+
+    warnings = check_caller_compatibility(
+        [chg], {"payroll.py::calculate": [caller]}, sources
+    )
+
+    assert len(warnings) == 1
+    assert warnings[0].verified is False
+
+
+def test_caller_warnings_verified_when_arguments_mismatch() -> None:
+    chg = _breaking_change()
+    caller = FunctionCallRelation("app.py::main", "main", "app.py", 1, 2)
+    sources = {"app.py": "def main():\n    calculate(1)\n"}
+
+    warnings = check_caller_compatibility(
+        [chg], {"payroll.py::calculate": [caller]}, sources
+    )
+
+    assert len(warnings) == 1
+    assert warnings[0].verified is True
+    assert "fewer than 2 required" in warnings[0].reason
+
+
+def test_detects_nested_and_conditional_function_body_changes() -> None:
+    old_code = (
+        "if True:\n"
+        "    def cond_fn(x: int) -> int:\n"
+        "        return x + 1\n"
+    )
+    new_code = (
+        "if True:\n"
+        "    def cond_fn(x: int) -> int:\n"
+        "        return x + 2\n"
+    )
+    changed = detect_changed_functions(
+        (
+            GitDiffEntry(
+                file_path="mod.py",
+                status="modified",
+                old_content=old_code,
+                new_content=new_code,
+            ),
+        )
+    )
+    assert [c.qualified_name for c in changed] == ["cond_fn"]
+    assert changed[0].change_type == "modified"
+
+
+def test_parse_unified_diff_applies_in_memory_without_modifying_repo(tmp_path) -> None:
+    from repository_intelligence.impact.git_diff import parse_unified_diff
+
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    src_file = repo / "calc.py"
+    original = "def add(a: int, b: int) -> int:\n    return a + b\n"
+    src_file.write_text(original, encoding="utf-8")
+
+    diff_text = (
+        "diff --git a/calc.py b/calc.py\n"
+        "--- a/calc.py\n"
+        "+++ b/calc.py\n"
+        "@@ -1,2 +1,2 @@\n"
+        "-def add(a: int, b: int) -> int:\n"
+        "+def add(a: int, b: int, c: int) -> int:\n"
+        "     return a + b\n"
+    )
+    report = parse_unified_diff(diff_text, repo)
+
+    assert len(report.entries) == 1
+    assert report.entries[0].file_path == "calc.py"
+    assert "c: int" in (report.entries[0].new_content or "")
+    # Must never modify file on disk.
+    assert src_file.read_text(encoding="utf-8") == original

@@ -156,3 +156,29 @@ class TestSafeFileReader:
         reader = SafeFileReader()
         with pytest.raises(FileReadError, match="Unable to read file"):
             reader.read_file(repo, "locked.py")
+
+    def test_blocks_sensitive_files(self, tmp_path: Path) -> None:
+        repo = tmp_path / "repo"
+        (repo / "certs").mkdir(parents=True)
+        (repo / ".env").write_text("SECRET=1\n", encoding="utf-8")
+        (repo / "certs" / "server.pem").write_text("pem", encoding="utf-8")
+        (repo / "keys").mkdir()
+        (repo / "keys" / "server.key").write_text("key", encoding="utf-8")
+        (repo / "ok.py").write_text("x = 1\n", encoding="utf-8")
+
+        reader = SafeFileReader()
+        for rel in (".env", "certs/server.pem", "keys/server.key"):
+            with pytest.raises(InvalidRepositoryPathError, match="sensitive"):
+                reader.read_file(repo, rel)
+
+        # Non-sensitive files still read fine.
+        assert reader.read_file(repo, "ok.py").content.strip() == "x = 1"
+
+    def test_is_blocked_file_patterns(self) -> None:
+        settings = RepositorySettings()
+        assert settings.is_blocked_file(".env")
+        assert settings.is_blocked_file("config/.env.local")
+        assert settings.is_blocked_file("certs/server.pem")
+        assert settings.is_blocked_file("keys/id_rsa")
+        assert settings.is_blocked_file("secrets/prod.json")
+        assert settings.is_blocked_file("src/app.py") is False
