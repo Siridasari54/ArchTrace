@@ -246,11 +246,12 @@ def test_app_runs_phases_2_to_5_end_to_end(
     assert not at.exception
     assert any("def authenticate()" in code.value for code in at.code)
 
-    # Project Parts: architecture flows + module responsibilities
+    # Project Parts: system architecture + workflow graphs + module guide
     at.sidebar.radio[0].set_value("🧩  Project Parts").run()
     assert not at.exception
     parts_subheaders = [h.value for h in at.subheader]
-    assert "Application Architecture" in parts_subheaders
+    assert "System Architecture" in parts_subheaders
+    assert "End-to-End Workflows" in parts_subheaders
     assert "Module Responsibilities" in parts_subheaders
 
     # Feature Understanding renders without errors
