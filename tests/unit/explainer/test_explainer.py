@@ -93,7 +93,15 @@ def test_explain_guide_returns_single_merged_guide(tmp_path: Path) -> None:
     assert "What This Project Does" in result
     prompt = llm.prompts[0]
     assert "project guide" in prompt
-    assert "Step-by-Step Internal Workflow" in prompt
+    for section in (
+        "What This Project Does",
+        "Features — What Users Can Do",
+        "Technologies Used",
+        "How the Complete Project Works",
+        "Important Files and Folders",
+        "How to Start Understanding This Codebase",
+    ):
+        assert section in prompt
     assert "execution_flows" in prompt
     payload = json.loads(prompt.split("Repository evidence (JSON):")[1])
     assert "detected_entry_points" in payload
@@ -101,6 +109,9 @@ def test_explain_guide_returns_single_merged_guide(tmp_path: Path) -> None:
     assert "execution_flows" in payload
     assert "module_connections" in payload
     assert "notable_imports" in payload
+    assert "user_features" in payload
+    assert "technology_usage" in payload
+    assert "integration_calls" in payload
 
 
 def test_explain_guide_raises_on_empty_response(tmp_path: Path) -> None:

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+from repository_intelligence.analysis.user_features import FeatureEvidence
+
 
 @dataclass(frozen=True, slots=True)
 class ImportantFile:
@@ -57,6 +59,11 @@ class ProjectEvidence:
     execution_flows: tuple[str, ...] = field(default_factory=tuple)
     module_connections: tuple[str, ...] = field(default_factory=tuple)
     notable_imports: tuple[tuple[str, int], ...] = field(default_factory=tuple)
+    user_features: tuple[FeatureEvidence, ...] = field(default_factory=tuple)
+    technology_usage: tuple[tuple[str, tuple[str, ...]], ...] = field(
+        default_factory=tuple
+    )
+    integration_calls: tuple[str, ...] = field(default_factory=tuple)
 
 
 @dataclass(frozen=True, slots=True)

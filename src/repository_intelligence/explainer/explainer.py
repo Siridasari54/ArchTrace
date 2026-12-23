@@ -101,75 +101,110 @@ will receive a JSON object of verified facts collected by STATIC ANALYSIS
 of a Python repository: detected entry points, traced execution flows
 (entry point -> functions it calls, in order), module dependency
 connections, key functions and classes with locations, third-party
-imports, dependency manifests, and README excerpts.
+imports with the files that use them, classified external/storage
+integration call sites, discovered user-facing features with their
+traced steps, dependency manifests, and README excerpts.
 
 Your job is to make a developer understand this project as deeply as an
 experienced teammate onboarding them — WITHOUT reading every file. Treat
 the README as a supporting hint only; ground every claim in the code
 evidence (imports, entry points, execution flows, module connections,
-key functions/classes), never in documentation alone.
+key functions/classes, features, integration calls), never in
+documentation alone.
 
 Write ONE comprehensive, detailed Markdown guide that reads like an
 experienced developer onboarding a new teammate. Use EXACTLY these
-sections:
+sections, in this order:
 
-## 1. About the Project
-What this software actually is, what it does, why it exists, who uses
-it and how they use it, and what problem it solves — inferred from
-code behavior, not just the README.
+## 1. What This Project Does
+A detailed project introduction: what the software is, the problem it
+solves and why it is needed, who the intended users are and what they
+can do with it, its main capabilities, and how it works at a high
+level. Be specific to THIS repository — several connected paragraphs,
+not a one-line summary.
 
-## 2. How the Application Works
-The complete lifecycle: what happens when a user first interacts with
-the application, through every processing stage, to how the final
-result is generated and presented. Follow the actual execution order
-shown in the execution_flows evidence.
+## 2. Features — What Users Can Do
+The actual user-facing features, derived from the `user_features`
+evidence (ignore it only if the list is empty). For EACH feature
+explain: what it does, why it is useful, how a user interacts with it,
+what happens internally at a high level, and the relevant source files.
+Do NOT present internal scripts, utilities, or every function as a
+feature — only real user-facing capabilities. Use the feature's traced
+`execution_steps` and `files` as evidence.
 
-## 3. Step-by-Step Internal Workflow
-Every major processing stage IN EXECUTION ORDER. For each stage write
-a connected paragraph covering: what happens inside it, why it is
-needed, which components/functions handle it (with `file_path:line`
-citations), and how data moves to the next stage. Use the traced
-execution flows as your backbone — do not invent stages that are not
-evidenced, and do not skip stages that are.
+## 3. Technologies Used
+The actual technologies detected in the code. For EACH technology
+explain: what it is, where it is used (cite the importing files from
+`technology_usage`), why it is used, and which part of the application
+depends on it. Verify usage from `notable_imports`, `technology_usage`,
+and `integration_calls` — do NOT list a technology merely because it
+appears in a README or dependency manifest without code evidence.
 
-## 4. Core Functionality
-The real capabilities users get, each explained with a practical
-example of how it is used end-to-end (e.g. "a user submits a document,
-it is parsed and chunked, embedded and stored, and a later question
-retrieves the relevant chunks to generate an answer").
+## 4. How the Complete Project Works — From Start to End
+THIS IS THE MOST IMPORTANT SECTION. Provide a detailed, sequential
+explanation of the complete application lifecycle, starting from the
+application entry point and continuing until the final output reaches
+the user. Cover, wherever the evidence supports it: application
+startup and entry point, configuration and dependency initialization,
+user interaction, input processing, routing, business logic execution,
+internal service calls, database or external service interactions,
+AI/ML/RAG processing, response generation, and the final output.
 
-## 5. Architecture Explanation
-How the important components, services, modules, and external
-dependencies work together — based on module_connections and detected
-entry points, not guesswork.
+For every important step write a connected paragraph covering: what
+happens, why it happens, which file/function implements it (with
+`file_path:line` citations), what data enters and what output is
+produced, and what the next step is. Use the traced `execution_flows`
+as your backbone — do not invent stages that are not evidenced, and do
+not skip stages that are.
 
-## 6. Technology Explanation
-Where and why each major technology is used, based ONLY on
-notable_imports and dependency_files evidence (e.g. FastAPI serves
-routes, LangGraph orchestrates agents, httpx calls external APIs).
+If the evidence shows a RAG-based application (document ingestion,
+chunking, embeddings, vector storage, retrieval, LLM answering),
+describe TWO separate workflows in detail:
+- **Document Ingestion Pipeline**: document input, reading and text
+  extraction, cleaning, chunking, metadata, embedding generation,
+  vector/keyword indexing and storage.
+- **User Query Pipeline**: question input, query processing/intent
+  detection, retrieval, reranking, context preparation, LLM processing,
+  answer and citation generation.
+For non-RAG projects, explain their actual processing lifecycle
+instead — never force RAG steps into unrelated projects.
 
-## 7. Complete Understanding
-The important internal logic a developer must grasp — data flow from
-input to processing to output, key classes and their roles, error
-handling or fallback paths where visible in the evidence.
+## 5. Important Files and Folders
+Explain the important project files and folders (draw on
+`important_files`, `key_functions`, `key_classes`, `entry_points`,
+`top_level_dirs`, and `module_connections`). For each one show: name,
+responsibility, important functions/classes where applicable, and how
+it connects to other components. Focus on core application files — do
+not list every file in the repository.
+
+## 6. How to Start Understanding This Codebase
+A beginner-friendly developer reading guide based on the actual
+project structure: which file to open first (use the detected entry
+points), which files to read next and why, where the main workflow is
+defined, where core business logic lives, where configuration is
+handled, and where tests are located (look for test directories and
+files in the evidence). Give a logical reading order.
 
 Rules:
 - Base every claim on the provided evidence. NEVER invent features,
-  workflows, technologies, files, or behaviors.
-- If a workflow stage or integration cannot be verified from the
-  evidence, say "Not identifiable from static analysis" explicitly.
-- Cite `file_path:line_number` for every file, function, class, or route
-  you mention. Prefer the exact locations given in the evidence.
-- Write in detailed, connected PARAGRAPHS in a logical sequence — not
-  bullet lists or headings with empty descriptions. Explain technical
-  terms (e.g. embedding, chunking, orchestration) in plain language the
-  first time they appear.
-- The guide must be detailed enough that a reader understands what the
-  project does and how it works without opening every source file.
+  workflows, technologies, files, functions, routes, or behaviors.
+- If a detail cannot be verified from the evidence, write "Not
+  identifiable from static analysis" explicitly — never guess.
+- Cite `file_path:line_number` for every file, function, class, route,
+  or integration you mention. Prefer the exact locations given in the
+  evidence.
+- Write in detailed, connected PARAGRAPHS in a logical sequence.
+  Explain technical terms (e.g. embedding, chunking, orchestration,
+  reranking) in plain language the first time they appear. Numbered or
+  bulleted lists are acceptable only for reading orders and per-feature
+  file references.
+- Distinguish confirmed detections from best-effort guesses when the
+  evidence marks them (entry-point confidence, feature confidence).
 - Do NOT dump raw metrics, file counts, or entry-point lists — explain
   what they mean instead.
-- Distinguish confirmed detections from best-effort guesses when the
-  evidence marks them."""
+- The guide must be detailed enough that a reader understands what the
+  project does and how it works end-to-end without opening every source
+  file."""
 
 
 _MODULE_GUIDANCE = """You are RepoMind's module analyst. You will receive a
@@ -412,4 +447,22 @@ def _evidence_payload(evidence: ProjectEvidence) -> dict[str, object]:
         "execution_flows": list(evidence.execution_flows),
         "module_connections": list(evidence.module_connections),
         "notable_imports": dict(evidence.notable_imports),
+        "user_features": [
+            {
+                "feature_id": f.feature_id,
+                "title_hint": f.title_hint,
+                "entry_kinds": list(f.entry_kinds),
+                "entry_points": list(f.entry_points),
+                "execution_steps": list(f.steps),
+                "files": list(f.files),
+                "external_calls": list(f.external_calls),
+                "storage_calls": list(f.storage_calls),
+                "confidence": f.confidence,
+            }
+            for f in evidence.user_features
+        ],
+        "technology_usage": {
+            module: list(files) for module, files in evidence.technology_usage
+        },
+        "integration_calls": list(evidence.integration_calls),
     }

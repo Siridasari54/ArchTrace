@@ -92,6 +92,7 @@ def _patch_repo_clone(
         *,
         file_graph=None,
         call_graph=None,
+        call_sites=(),
         force_refresh=False,
     ) -> ProjectExplanation:
         return ProjectExplanation(
@@ -217,15 +218,14 @@ def test_app_runs_phases_2_to_5_end_to_end(
     at.sidebar.text_input[0].input("https://github.com/octocat/sample-app")
     at.sidebar.button[0].click().run()
 
-    # Overview: only the Project Guide — no metrics, entry points, or dashboards
+    # Overview: only the Project Guide — sections render as expanders
     assert not at.exception
     subheaders = [h.value for h in at.subheader]
     assert subheaders == ["Project Guide"]
     assert not at.metric
-    assert not at.expander
-    assert any(
-        "What This Project Does" in md.value for md in at.markdown
-    )
+    expander_labels = [e.label for e in at.expander]
+    assert "1. What This Project Does" in expander_labels
+    assert "6. Where To Start Reading" in expander_labels
     assert any(b.label == "Regenerate guide" for b in at.button)
 
     # Execution Flow: workflows + call trace + code relationships

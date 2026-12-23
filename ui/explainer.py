@@ -42,6 +42,38 @@ def run_cached_generation(
     return result
 
 
+def _split_guide_sections(markdown: str) -> tuple[str, list[tuple[str, str]]]:
+    """Split guide markdown into a preamble and ``## ``-headed sections."""
+    preamble: list[str] = []
+    sections: list[tuple[str, str]] = []
+    title, lines = "", []
+    for line in markdown.splitlines():
+        if line.startswith("## "):
+            if title or lines:
+                sections.append((title, "\n".join(lines).strip()))
+            title, lines = line[3:].strip(), []
+        elif title:
+            lines.append(line)
+        else:
+            preamble.append(line)
+    if title or lines:
+        sections.append((title, "\n".join(lines).strip()))
+    return "\n".join(preamble).strip(), sections
+
+
+def render_guide_markdown(markdown: str) -> None:
+    """Render the guide with each top-level section in an expander."""
+    preamble, sections = _split_guide_sections(markdown)
+    if preamble:
+        st.markdown(preamble)
+    if not sections:
+        st.markdown(markdown)
+        return
+    for idx, (title, body) in enumerate(sections):
+        with st.expander(title or f"Section {idx + 1}", expanded=idx == 0):
+            st.markdown(body)
+
+
 def render_explanation_result(result: ProjectExplanation) -> None:
     """Render the full explanation markdown or a graceful hint."""
     if result.error:
@@ -58,7 +90,7 @@ def render_explanation_result(result: ProjectExplanation) -> None:
     if not result.markdown.strip():
         st.warning("The model returned an empty explanation.")
         return
-    st.markdown(result.markdown)
+    render_guide_markdown(result.markdown)
 
 
 def render_project_guide(
@@ -73,7 +105,7 @@ def render_project_guide(
     slug = repo_result.repository.slug
 
     def _generate(force: bool) -> ProjectExplanation:
-        _, file_graph, call_graph, _ = get_or_build_graphs(
+        _, file_graph, call_graph, call_sites = get_or_build_graphs(
             code_service, dep_service, repo_result
         )
         return explainer_service.explain_guide(
@@ -81,6 +113,7 @@ def render_project_guide(
             analysis,
             file_graph=file_graph,
             call_graph=call_graph,
+            call_sites=call_sites,
             force_refresh=force,
         )
 

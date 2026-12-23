@@ -18,6 +18,10 @@ from repository_intelligence.analysis.entry_points import (
     EntryPointReport,
     detect_entry_points,
 )
+from repository_intelligence.analysis.user_features import (
+    FeatureEvidence,
+    discover_user_features,
+)
 from repository_intelligence.analysis.walkthrough import (
     build_entry_point_walkthroughs,
 )
@@ -74,6 +78,9 @@ _MAX_KEY_FUNCTIONS = 12
 _MAX_KEY_CLASSES = 10
 _MAX_FLOW_STRINGS = 12
 _MAX_MODULE_EDGES = 15
+_MAX_TECH_MODULES = 10
+_MAX_TECH_FILES = 6
+_MAX_INTEGRATION_CALLS = 20
 _SNIPPET_CHARS = 1500
 
 
@@ -84,6 +91,7 @@ def collect_project_evidence(
     settings: RepositorySettings | None = None,
     file_graph: nx.DiGraph | None = None,
     call_graph: nx.DiGraph | None = None,
+    call_sites: tuple[FunctionCallSite, ...] | list[FunctionCallSite] = (),
 ) -> ProjectEvidence:
     """Collect verifiable repository facts for LLM-backed project explanation."""
     cfg = settings or RepositorySettings()
@@ -119,6 +127,19 @@ def collect_project_evidence(
     )
     important = _find_important_files(analysis, file_graph=file_graph)
     important_paths = {item.file_path for item in important}
+    notable_imports = _find_notable_imports(analysis)
+
+    user_features: tuple[FeatureEvidence, ...] = ()
+    integration_calls: tuple[str, ...] = ()
+    if call_sites and call_graph is not None and call_graph.number_of_nodes():
+        user_features = discover_user_features(
+            repo_result,
+            analysis,
+            call_graph=call_graph,
+            call_sites=call_sites,
+            entry_report=detected,
+        )
+        integration_calls = _find_integration_calls(call_sites, analysis)
 
     return ProjectEvidence(
         repository_slug=repo_result.repository.slug,
@@ -146,7 +167,10 @@ def collect_project_evidence(
         key_classes=_find_key_classes(analysis),
         execution_flows=_find_execution_flows(detected, call_graph),
         module_connections=_find_module_connections(file_graph),
-        notable_imports=_find_notable_imports(analysis),
+        notable_imports=notable_imports,
+        user_features=user_features,
+        technology_usage=_find_technology_usage(analysis, notable_imports),
+        integration_calls=integration_calls,
     )
 
 
@@ -357,28 +381,89 @@ def _find_module_connections(
     )
 
 
-def _find_notable_imports(
-    analysis: RepositoryAnalysisResult,
-) -> tuple[tuple[str, int], ...]:
-    """Return third-party imports (frameworks, SDKs, databases) by frequency."""
-    # Internal roots: every directory segment plus every module/file stem, so
-    # sibling imports inside a package (e.g. `from agents.x import ...` under
-    # `orchestrator/agents/`) are not mistaken for third-party libraries.
+def _internal_roots(analysis: RepositoryAnalysisResult) -> set[str]:
+    """Every directory segment and module/file stem that counts as internal."""
     internal: set[str] = {"__init__"}
     for parsed in analysis.files:
         parts = PurePosixPath(parsed.file_path).parts
         internal.update(parts[:-1])
         internal.add(PurePosixPath(parsed.file_path).stem)
-    counts: Counter[str] = Counter()
+    return internal
+
+
+def _third_party_modules(
+    analysis: RepositoryAnalysisResult,
+) -> dict[str, Counter[str]]:
+    """Map each third-party import module to the repo files importing it."""
+    internal = _internal_roots(analysis)
+    usage: dict[str, Counter[str]] = {}
     for parsed in analysis.files:
+        seen: set[str] = set()
         for imp in parsed.imports:
             if not imp.module:
                 continue
             root = imp.module.split(".", 1)[0]
             if root in sys.stdlib_module_names or root in internal:
                 continue
-            counts[imp.module] += 1
-    return tuple(counts.most_common(_MAX_TOP_IMPORTS))
+            if imp.module in seen:
+                continue
+            seen.add(imp.module)
+            usage.setdefault(imp.module, Counter())[parsed.file_path] += 1
+    return usage
+
+
+def _find_notable_imports(
+    analysis: RepositoryAnalysisResult,
+) -> tuple[tuple[str, int], ...]:
+    """Return third-party imports (frameworks, SDKs, databases) by frequency."""
+    file_counts: Counter[str] = Counter()
+    for module, files in _third_party_modules(analysis).items():
+        file_counts[module] = sum(files.values())
+    return tuple(file_counts.most_common(_MAX_TOP_IMPORTS))
+
+
+def _find_technology_usage(
+    analysis: RepositoryAnalysisResult,
+    notable_imports: tuple[tuple[str, int], ...],
+) -> tuple[tuple[str, tuple[str, ...]], ...]:
+    """Show which repo files actually import each notable third-party module."""
+    usage = _third_party_modules(analysis)
+    wanted = {module for module, _count in notable_imports[:_MAX_TECH_MODULES]}
+    rows: list[tuple[str, tuple[str, ...]]] = []
+    for module in sorted(wanted, key=lambda m: -sum(usage[m].values())):
+        files = tuple(sorted(usage[module])[:_MAX_TECH_FILES])
+        rows.append((module, files))
+    return tuple(rows)
+
+
+def _find_integration_calls(
+    call_sites: tuple[FunctionCallSite, ...] | list[FunctionCallSite],
+    analysis: RepositoryAnalysisResult,
+) -> tuple[str, ...]:
+    """Classify unresolved external/storage call sites across the repository."""
+    import_roots = build_import_roots(analysis)
+    internal_roots = collect_internal_roots(analysis)
+    calls: list[str] = []
+    seen: set[str] = set()
+    for site in call_sites:
+        if site.callee_id is not None:
+            continue
+        category, module_name = classify_unresolved_call(
+            site, import_roots=import_roots, internal_roots=internal_roots
+        )
+        if category is None:
+            continue
+        label = (
+            f"{category}: {module_name or site.callee_name} "
+            f"({site.caller_file}:{site.line_number})"
+        )
+        if label in seen:
+            continue
+        seen.add(label)
+        calls.append(label)
+        if len(calls) >= _MAX_INTEGRATION_CALLS:
+            break
+    return tuple(calls)
 
 
 _MAX_MODULES = 8

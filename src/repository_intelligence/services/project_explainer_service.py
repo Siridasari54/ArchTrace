@@ -137,6 +137,7 @@ class ProjectExplainerService:
         *,
         file_graph: nx.DiGraph | None = None,
         call_graph: nx.DiGraph | None = None,
+        call_sites: list[FunctionCallSite] | tuple[FunctionCallSite, ...] = (),
         force_refresh: bool = False,
     ) -> ProjectExplanation:
         """Return a cached or freshly generated merged project guide."""
@@ -155,6 +156,7 @@ class ProjectExplainerService:
                 settings=self._settings,
                 file_graph=file_graph,
                 call_graph=call_graph,
+                call_sites=call_sites,
             ),
         )
 
