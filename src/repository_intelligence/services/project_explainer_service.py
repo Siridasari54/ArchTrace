@@ -11,7 +11,10 @@ import networkx as nx
 
 from repository_intelligence.config.settings import RepositorySettings
 from repository_intelligence.core.exceptions import AgentConfigurationError
-from repository_intelligence.analysis.entry_points import EntryPointReport
+from repository_intelligence.analysis.entry_points import (
+    EntryPointReport,
+    detect_entry_points,
+)
 from repository_intelligence.core.models import (
     CollectedFile,
     FunctionCallSite,
@@ -28,7 +31,11 @@ from repository_intelligence.explainer.evidence import (
 )
 from repository_intelligence.explainer.explainer import ProjectExplainer
 from repository_intelligence.explainer.models import (
+    ProjectEvidence,
     ProjectExplanation,
+)
+from repository_intelligence.explainer.validation import (
+    validate_guide_technologies,
 )
 from repository_intelligence.insights.architecture import choose_module_key_fn
 from repository_intelligence.ingestion.file_collector import FileCollector
@@ -138,9 +145,13 @@ class ProjectExplainerService:
         file_graph: nx.DiGraph | None = None,
         call_graph: nx.DiGraph | None = None,
         call_sites: list[FunctionCallSite] | tuple[FunctionCallSite, ...] = (),
+        entry_report: EntryPointReport | None = None,
         force_refresh: bool = False,
     ) -> ProjectExplanation:
         """Return a cached or freshly generated merged project guide."""
+        report = entry_report or detect_entry_points(
+            repo_result, settings=self._settings
+        )
         return self._generate(
             repo_result,
             analysis,
@@ -157,7 +168,10 @@ class ProjectExplainerService:
                 file_graph=file_graph,
                 call_graph=call_graph,
                 call_sites=call_sites,
+                entry_report=report,
             ),
+            call_graph=call_graph,
+            entry_report=report,
         )
 
     def explain_module_responsibilities(
@@ -235,12 +249,15 @@ class ProjectExplainerService:
         kind: str,
         generate: Callable[[object], str],
         evidence: object,
+        call_graph: nx.DiGraph | None = None,
+        entry_report: EntryPointReport | None = None,
     ) -> ProjectExplanation:
         """Shared cache-check → evidence → LLM → store pipeline."""
         root = Path(repo_result.local_path).resolve()
         collected = self._collect_files(root)
         fingerprint = compute_analysis_fingerprint(root, collected)
         slug = repo_result.repository.slug
+        details = _guide_details_markdown(evidence) if kind == "guide" else ""
 
         if not force_refresh:
             cached = self._store.get(slug, fingerprint, kind=kind)
@@ -249,19 +266,38 @@ class ProjectExplainerService:
                 return ProjectExplanation(
                     markdown=self._verify_citations(cached, root),
                     from_cache=True,
+                    details_markdown=details,
                 )
 
         try:
             markdown = generate(evidence)
         except AgentConfigurationError as exc:
-            return ProjectExplanation(error=str(exc))
+            return ProjectExplanation(error=str(exc), details_markdown=details)
         except Exception as exc:
             logger.warning("%s generation failed: %s", kind, exc)
-            return ProjectExplanation(error=f"Generation failed: {exc}")
+            return ProjectExplanation(
+                error=f"Generation failed: {exc}", details_markdown=details
+            )
+
+        if kind == "guide" and isinstance(evidence, ProjectEvidence):
+            markdown, unverified = validate_guide_technologies(
+                markdown,
+                repo_result=repo_result,
+                analysis=analysis,
+                call_graph=call_graph,
+                entry_report=entry_report,
+                dependency_files=evidence.dependency_files,
+            )
+            if unverified:
+                logger.info(
+                    "Guide for %s marked unverified technologies: %s",
+                    slug,
+                    ", ".join(unverified),
+                )
 
         markdown = self._verify_citations(markdown, root)
         self._store.save(slug, fingerprint, markdown, kind=kind)
-        return ProjectExplanation(markdown=markdown)
+        return ProjectExplanation(markdown=markdown, details_markdown=details)
 
     def _verify_citations(self, markdown: str, root: Path) -> str:
         """Mark ``file:line`` citations that cannot be verified in the repo.
@@ -314,3 +350,53 @@ class ProjectExplainerService:
     def _collect_files(self, root: Path) -> list[CollectedFile]:
         """Collect repository files for fingerprint computation."""
         return self._file_collector.collect(root)
+
+
+def _guide_details_markdown(evidence: object) -> str:
+    """Build the collapsed 'Technical details' section deterministically.
+
+    Uses only verified evidence (entry points, important files, key
+    functions/classes, module connections) — no LLM call, so file:line
+    references are exact and cost nothing extra.
+    """
+    if not isinstance(evidence, ProjectEvidence):
+        return ""
+    parts: list[str] = ["### Entry points"]
+    if evidence.entry_points:
+        for entry in evidence.entry_points[:8]:
+            parts.append(f"- `{entry}`")
+    else:
+        parts.append("- Not identified from static analysis.")
+
+    if evidence.important_files:
+        parts.append("\n### Important files")
+        for item in evidence.important_files:
+            parts.append(f"- `{item.file_path}` — {item.reason}")
+
+    if evidence.key_functions:
+        parts.append("\n### Key functions")
+        for fn in evidence.key_functions[:10]:
+            sig = f" `{fn.signature}`" if fn.signature else ""
+            parts.append(
+                f"- `{fn.file_path}:{fn.line_number}` {fn.name}{sig}"
+            )
+
+    if evidence.key_classes:
+        parts.append("\n### Key classes")
+        for cls in evidence.key_classes[:8]:
+            parts.append(
+                f"- `{cls.file_path}:{cls.line_number}` {cls.name} "
+                f"({cls.method_count} methods)"
+            )
+
+    if evidence.module_connections:
+        parts.append("\n### Module dependencies")
+        for conn in evidence.module_connections[:10]:
+            parts.append(f"- {conn}")
+
+    if evidence.top_level_dirs:
+        parts.append("\n### Top-level folders")
+        for name, count in evidence.top_level_dirs[:10]:
+            parts.append(f"- `{name}/` — {count} file(s)")
+
+    return "\n".join(parts)

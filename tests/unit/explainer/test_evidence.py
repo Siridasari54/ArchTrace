@@ -293,3 +293,33 @@ def test_evidence_without_call_sites_leaves_feature_fields_empty(
 
     assert evidence.user_features == ()
     assert evidence.integration_calls == ()
+
+
+def test_evidence_collects_placeholder_signals_and_code_excerpts(
+    tmp_path: Path,
+) -> None:
+    repo_dir = tmp_path / "stub-app"
+    repo_dir.mkdir()
+    (repo_dir / "main.py").write_text(
+        "def main() -> None:\n"
+        "    print('hi')\n\n"
+        "if __name__ == '__main__':\n"
+        "    main()\n",
+        encoding="utf-8",
+    )
+    (repo_dir / "parser.py").write_text(
+        "def parse_pdf(path: str) -> str:\n"
+        "    # Placeholder: real parsing not implemented yet\n"
+        "    raise NotImplementedError('PDF parsing is not implemented')\n",
+        encoding="utf-8",
+    )
+    ingestion = build_ingestion_result(repo_dir)
+    analysis = build_analysis(repo_dir, slug="octocat__stub-app")
+
+    evidence = collect_project_evidence(ingestion, analysis)
+
+    assert evidence.code_excerpts, "expected code excerpts for entry files"
+    assert any("main.py" in label for label, _ in evidence.code_excerpts)
+    signals = " ".join(evidence.placeholder_signals)
+    assert "NotImplementedError" in signals or "not implemented" in signals.lower()
+    assert "parser.py" in signals

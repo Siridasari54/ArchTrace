@@ -93,6 +93,7 @@ def _patch_repo_clone(
         file_graph=None,
         call_graph=None,
         call_sites=(),
+        entry_report=None,
         force_refresh=False,
     ) -> ProjectExplanation:
         return ProjectExplanation(

@@ -64,6 +64,8 @@ class ProjectEvidence:
         default_factory=tuple
     )
     integration_calls: tuple[str, ...] = field(default_factory=tuple)
+    code_excerpts: tuple[tuple[str, str], ...] = field(default_factory=tuple)
+    placeholder_signals: tuple[str, ...] = field(default_factory=tuple)
 
 
 @dataclass(frozen=True, slots=True)
@@ -96,6 +98,7 @@ class ProjectExplanation:
     markdown: str = ""
     error: str = ""
     from_cache: bool = False
+    details_markdown: str = ""
 
     @property
     def ok(self) -> bool:

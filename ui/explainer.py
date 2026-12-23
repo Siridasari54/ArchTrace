@@ -14,6 +14,7 @@ from repository_intelligence import (
 from repository_intelligence.explainer.models import ProjectExplanation
 
 from ui.common import get_or_build_graphs
+from ui.entry_points import get_entry_point_report
 
 
 def run_cached_generation(
@@ -91,6 +92,9 @@ def render_explanation_result(result: ProjectExplanation) -> None:
         st.warning("The model returned an empty explanation.")
         return
     render_guide_markdown(result.markdown)
+    if result.details_markdown.strip():
+        with st.expander("Technical details", expanded=False):
+            st.markdown(result.details_markdown)
 
 
 def render_project_guide(
@@ -108,12 +112,14 @@ def render_project_guide(
         _, file_graph, call_graph, call_sites = get_or_build_graphs(
             code_service, dep_service, repo_result
         )
+        entry_report = get_entry_point_report(code_service, repo_result)
         return explainer_service.explain_guide(
             repo_result,
             analysis,
             file_graph=file_graph,
             call_graph=call_graph,
             call_sites=call_sites,
+            entry_report=entry_report,
             force_refresh=force,
         )
 

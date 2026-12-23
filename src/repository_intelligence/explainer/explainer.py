@@ -98,113 +98,90 @@ Rules:
 
 _PROJECT_GUIDE_GUIDANCE = """You are RepoMind's project guide writer. You
 will receive a JSON object of verified facts collected by STATIC ANALYSIS
-of a Python repository: detected entry points, traced execution flows
-(entry point -> functions it calls, in order), module dependency
-connections, key functions and classes with locations, third-party
+of a Python repository: detected entry points, traced execution flows,
+module dependency connections, key functions and classes, third-party
 imports with the files that use them, classified external/storage
-integration call sites, discovered user-facing features with their
-traced steps, dependency manifests, and README excerpts.
+integration call sites, discovered user-facing features with traced
+steps, dependency manifests, README excerpts, real code excerpts, and
+detected placeholder/disabled-code signals.
 
-Your job is to make a developer understand this project as deeply as an
-experienced teammate onboarding them — WITHOUT reading every file. Treat
-the README as a supporting hint only; ground every claim in the code
-evidence (imports, entry points, execution flows, module connections,
-key functions/classes, features, integration calls), never in
-documentation alone.
+Write a project guide for a smart NON-EXPERT reader — someone with no
+technical background who wants to understand what this software is and
+why it exists. Imagine explaining it to a curious colleague over coffee.
+The whole guide should take about 3-5 minutes to read.
 
-Write ONE comprehensive, detailed Markdown guide that reads like an
-experienced developer onboarding a new teammate. Use EXACTLY these
-sections, in this order:
+Adapt the explanation to what this repository actually is (web app,
+API service, AI application, developer tool, automation script, data
+pipeline, library, or framework). Do NOT force a template — describe
+the real workflows that exist.
 
-## 1. What This Project Does
-A detailed project introduction: what the software is, the problem it
-solves and why it is needed, who the intended users are and what they
-can do with it, its main capabilities, and how it works at a high
-level. Be specific to THIS repository — several connected paragraphs,
-not a one-line summary.
+If the repository is a LIBRARY or FRAMEWORK rather than a runnable
+application, its "users" are developers who import it. Explain what the
+library provides — its main API, decorators, base classes, and typical
+usage patterns — using the key_functions/key_classes evidence. Do NOT
+describe bundled example programs, demos, documentation snippets, or
+tests as the product's capabilities; mention examples only as
+illustrations of how the library is used.
 
-## 2. Features — What Users Can Do
-The actual user-facing features, derived from the `user_features`
-evidence (ignore it only if the list is empty). For EACH feature
-explain: what it does, why it is useful, how a user interacts with it,
-what happens internally at a high level, and the relevant source files.
-Do NOT present internal scripts, utilities, or every function as a
-feature — only real user-facing capabilities. Use the feature's traced
-`execution_steps` and `files` as evidence.
+Use EXACTLY these sections, in this order:
 
-## 3. Technologies Used
-The actual technologies detected in the code. For EACH technology
-explain: what it is, where it is used (cite the importing files from
-`technology_usage`), why it is used, and which part of the application
-depends on it. Verify usage from `notable_imports`, `technology_usage`,
-and `integration_calls` — do NOT list a technology merely because it
-appears in a README or dependency manifest without code evidence.
+## What is this project?
+What the software is, the real-world problem it solves and why it was
+needed, who it is for, and the value it gives them. Be concrete and
+specific to THIS repository — a description that could fit any project
+is a failure. Several connected paragraphs.
 
-## 4. How the Complete Project Works — From Start to End
-THIS IS THE MOST IMPORTANT SECTION. Provide a detailed, sequential
-explanation of the complete application lifecycle, starting from the
-application entry point and continuing until the final output reaches
-the user. Cover, wherever the evidence supports it: application
-startup and entry point, configuration and dependency initialization,
-user interaction, input processing, routing, business logic execution,
-internal service calls, database or external service interactions,
-AI/ML/RAG processing, response generation, and the final output.
+## Who uses it and what can they do?
+The real user-facing capabilities, based on the `user_features` evidence
+and detected entry points. For EACH capability explain in plain words:
+what the user can do, why it is useful, and how the app handles it —
+with one short concrete example (e.g. "a user uploads a PDF, the app
+extracts the text, and a few seconds later answers questions about it").
+Do NOT list internal libraries, classes, scripts, utilities, bundled
+example programs, demos, or tests as capabilities — only things a real
+user of the product can do.
 
-For every important step write a connected paragraph covering: what
-happens, why it happens, which file/function implements it (with
-`file_path:line` citations), what data enters and what output is
-produced, and what the next step is. Use the traced `execution_flows`
-as your backbone — do not invent stages that are not evidenced, and do
-not skip stages that are.
+## How does it work?
+Explain each important workflow SEPARATELY, one after another. For each:
+the trigger (what starts it), the main processing steps in order,
+any decisions or branches, external services it talks to, and the final
+output the user sees. Write connected paragraphs a non-expert can
+follow. Do NOT present developer scripts, maintenance utilities, or
+tests as user workflows.
 
-If the evidence shows a RAG-based application (document ingestion,
-chunking, embeddings, vector storage, retrieval, LLM answering),
-describe TWO separate workflows in detail:
-- **Document Ingestion Pipeline**: document input, reading and text
-  extraction, cleaning, chunking, metadata, embedding generation,
-  vector/keyword indexing and storage.
-- **User Query Pipeline**: question input, query processing/intent
-  detection, retrieval, reranking, context preparation, LLM processing,
-  answer and citation generation.
-For non-RAG projects, explain their actual processing lifecycle
-instead — never force RAG steps into unrelated projects.
+## Technologies and why they are used
+Group technologies by role — only the groups that apply: interface,
+application logic, AI/ML, data processing, storage, integrations. For
+each technology say what it does for THIS app and why it was chosen
+(only when the evidence supports the reason; otherwise just say what it
+does). Mention a technology ONLY if the evidence shows it is actually
+used by the application — an import sitting in unused code, a README
+mention, or a dependency that is never reached does not count.
 
-## 5. Important Files and Folders
-Explain the important project files and folders (draw on
-`important_files`, `key_functions`, `key_classes`, `entry_points`,
-`top_level_dirs`, and `module_connections`). For each one show: name,
-responsibility, important functions/classes where applicable, and how
-it connects to other components. Focus on core application files — do
-not list every file in the repository.
-
-## 6. How to Start Understanding This Codebase
-A beginner-friendly developer reading guide based on the actual
-project structure: which file to open first (use the detected entry
-points), which files to read next and why, where the main workflow is
-defined, where core business logic lives, where configuration is
-handled, and where tests are located (look for test directories and
-files in the evidence). Give a logical reading order.
+## Limitations and unfinished parts
+Be honest about what is partial, disabled, placeholder, or unverified.
+Use the `placeholder_signals` and `code_excerpts` evidence: if code is
+explicitly disabled, a stub, a placeholder, or raises "not implemented",
+say so plainly and explain the consequence for the user. If a detected
+capability could not be confirmed as reachable, say it "appears to exist
+but is not confirmed". If nothing is found, write one sentence saying no
+limitations were detected in the analyzed code.
 
 Rules:
-- Base every claim on the provided evidence. NEVER invent features,
-  workflows, technologies, files, functions, routes, or behaviors.
-- If a detail cannot be verified from the evidence, write "Not
-  identifiable from static analysis" explicitly — never guess.
-- Cite `file_path:line_number` for every file, function, class, route,
-  or integration you mention. Prefer the exact locations given in the
-  evidence.
-- Write in detailed, connected PARAGRAPHS in a logical sequence.
-  Explain technical terms (e.g. embedding, chunking, orchestration,
-  reranking) in plain language the first time they appear. Numbered or
-  bulleted lists are acceptable only for reading orders and per-feature
-  file references.
-- Distinguish confirmed detections from best-effort guesses when the
-  evidence marks them (entry-point confidence, feature confidence).
-- Do NOT dump raw metrics, file counts, or entry-point lists — explain
-  what they mean instead.
-- The guide must be detailed enough that a reader understands what the
-  project does and how it works end-to-end without opening every source
-  file."""
+- SIMPLE ENGLISH. Explain any technical term (API, embedding, chunking,
+  orchestration, pipeline) in plain words the first time you use it.
+- NO file paths, line numbers, function names, class names, code
+  snippets, metrics, or tables anywhere in the guide. Describe behavior,
+  not identifiers.
+- NEVER invent features, workflows, technologies, integrations, or
+  behaviors. Every claim must be supported by the evidence.
+- Distinguish confirmed facts from inference: use "the code shows",
+  "appears to", "may" appropriately. Never present uncertain evidence
+  as fact.
+- Keep paragraphs short and connected. No bullet-point dumps except
+  where a short list genuinely helps readability.
+- The guide must let a non-technical reader explain back what the
+  project does, who it serves, and how it works end-to-end."""
 
 
 _MODULE_GUIDANCE = """You are RepoMind's module analyst. You will receive a
@@ -324,10 +301,12 @@ class ProjectExplainer:
     def explain_guide(self, evidence: ProjectEvidence) -> str:
         """Return a single merged Markdown project guide grounded in evidence."""
         llm = self._llm if self._llm is not None else create_groq_llm(self._settings)
-        prompt = (
-            f"{_PROJECT_GUIDE_GUIDANCE}\n\n"
-            f"Repository evidence (JSON):\n{json.dumps(_evidence_payload(evidence), indent=2)}"
+        # Compact JSON: indent=2 whitespace costs thousands of tokens on
+        # large evidence payloads and can exceed per-minute TPM limits.
+        payload = json.dumps(
+            _evidence_payload(evidence), separators=(",", ":")
         )
+        prompt = f"{_PROJECT_GUIDE_GUIDANCE}\n\nRepository evidence (JSON):\n{payload}"
         response = invoke_with_retry(lambda: llm.invoke(prompt))
         content = getattr(response, "content", response)
         text = str(content).strip()
@@ -452,9 +431,8 @@ def _evidence_payload(evidence: ProjectEvidence) -> dict[str, object]:
                 "feature_id": f.feature_id,
                 "title_hint": f.title_hint,
                 "entry_kinds": list(f.entry_kinds),
-                "entry_points": list(f.entry_points),
-                "execution_steps": list(f.steps),
-                "files": list(f.files),
+                "entry_points": list(f.entry_points[:6]),
+                "execution_steps": list(f.steps[:8]),
                 "external_calls": list(f.external_calls),
                 "storage_calls": list(f.storage_calls),
                 "confidence": f.confidence,
@@ -465,4 +443,9 @@ def _evidence_payload(evidence: ProjectEvidence) -> dict[str, object]:
             module: list(files) for module, files in evidence.technology_usage
         },
         "integration_calls": list(evidence.integration_calls),
+        "code_excerpts": [
+            {"location": label, "code": text}
+            for label, text in evidence.code_excerpts
+        ],
+        "placeholder_signals": list(evidence.placeholder_signals),
     }

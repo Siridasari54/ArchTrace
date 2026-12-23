@@ -94,12 +94,11 @@ def test_explain_guide_returns_single_merged_guide(tmp_path: Path) -> None:
     prompt = llm.prompts[0]
     assert "project guide" in prompt
     for section in (
-        "What This Project Does",
-        "Features — What Users Can Do",
-        "Technologies Used",
-        "How the Complete Project Works",
-        "Important Files and Folders",
-        "How to Start Understanding This Codebase",
+        "What is this project?",
+        "Who uses it and what can they do?",
+        "How does it work?",
+        "Technologies and why they are used",
+        "Limitations and unfinished parts",
     ):
         assert section in prompt
     assert "execution_flows" in prompt
@@ -112,6 +111,8 @@ def test_explain_guide_returns_single_merged_guide(tmp_path: Path) -> None:
     assert "user_features" in payload
     assert "technology_usage" in payload
     assert "integration_calls" in payload
+    assert "code_excerpts" in payload
+    assert "placeholder_signals" in payload
 
 
 def test_explain_guide_raises_on_empty_response(tmp_path: Path) -> None:
