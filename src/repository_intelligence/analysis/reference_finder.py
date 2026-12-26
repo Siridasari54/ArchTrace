@@ -16,16 +16,23 @@ class _SymbolReferenceVisitor(ast.NodeVisitor):
         target_name: str,
         file_path: str,
         source_lines: list[str],
+        owner_class: str | None = None,
     ) -> None:
         self._target = target_name
         self._file_path = file_path
         self._source_lines = source_lines
+        self._owner_class = owner_class
+        self._class_stack: list[str] = []
         self.references: list[SymbolReference] = []
         self._seen: set[tuple[int, str]] = set()
 
     def visit_Call(self, node: ast.Call) -> None:
         if isinstance(node.func, ast.Name) and node.func.id == self._target:
-            self._record(node.func, "call")
+            if self._owner_class is None or (
+                self._class_stack
+                and self._class_stack[-1] == self._owner_class
+            ):
+                self._record(node.func, "call")
             for arg in node.args:
                 self.visit(arg)
             for kw in node.keywords:
@@ -33,7 +40,8 @@ class _SymbolReferenceVisitor(ast.NodeVisitor):
             return
 
         if isinstance(node.func, ast.Attribute) and node.func.attr == self._target:
-            self._record(node.func, "call")
+            if self._attribute_matches_owner(node.func):
+                self._record(node.func, "call")
             self.visit(node.func.value)
             for arg in node.args:
                 self.visit(arg)
@@ -44,6 +52,7 @@ class _SymbolReferenceVisitor(ast.NodeVisitor):
         self.generic_visit(node)
 
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        self._class_stack.append(node.name)
         for base in node.bases:
             if isinstance(base, ast.Name) and base.id == self._target:
                 self._record(base, "base_class")
@@ -59,15 +68,41 @@ class _SymbolReferenceVisitor(ast.NodeVisitor):
             self.visit(decorator)
         for stmt in node.body:
             self.visit(stmt)
+        self._class_stack.pop()
 
     def visit_Attribute(self, node: ast.Attribute) -> None:
         if node.attr == self._target:
-            self._record(node, "attribute")
+            if self._owner_class is None or self._attribute_matches_owner(node):
+                self._record(node, "attribute")
         self.visit(node.value)
 
     def visit_Name(self, node: ast.Name) -> None:
         if node.id == self._target and isinstance(node.ctx, ast.Load):
-            self._record(node, "name")
+            if self._owner_class is None or (
+                self._class_stack
+                and self._class_stack[-1] == self._owner_class
+            ):
+                self._record(node, "name")
+
+    def _attribute_matches_owner(self, node: ast.Attribute) -> bool:
+        """Best-effort owner check for methods of a selected class."""
+        if self._owner_class is None:
+            return True
+        if self._class_stack and self._class_stack[-1] == self._owner_class:
+            if isinstance(node.value, ast.Name) and node.value.id in {"self", "cls"}:
+                return True
+            return isinstance(node.value, ast.Name) and (
+                node.value.id.lower() == self._owner_class.lower()
+            )
+        if isinstance(node.value, ast.Name):
+            return node.value.id.lower() in {
+                self._owner_class.lower(),
+                self._owner_class.lower() + "_",
+            }
+        if isinstance(node.value, ast.Call):
+            if isinstance(node.value.func, ast.Name):
+                return node.value.func.id == self._owner_class
+        return False
 
     def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
         for alias in node.names:
@@ -114,6 +149,7 @@ class ReferenceFinder:
         *,
         symbol_name: str,
         file_path: str,
+        class_name: str | None = None,
     ) -> list[SymbolReference]:
         """Return best-effort AST references to symbol_name inside a Python source string."""
         target = symbol_name.strip()
@@ -129,6 +165,7 @@ class ReferenceFinder:
             target_name=target,
             file_path=file_path,
             source_lines=source.splitlines(),
+            owner_class=class_name,
         )
         visitor.visit(tree)
         visitor.references.sort(key=lambda item: (item.line_number, item.reference_kind))

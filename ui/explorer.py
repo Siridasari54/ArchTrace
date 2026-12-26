@@ -29,6 +29,10 @@ def render_repository_browser(
     dep_service: DependencyService | None = None,
 ) -> None:
     """Render a two-pane IDE-style workspace: tree/search and code/inspector."""
+    st.caption(
+        "Code analysis currently covers Python `.py` files. "
+        "Files larger than 1 MiB and ignored directories are excluded."
+    )
     tree_col, viewer_col = st.columns([1.05, 2.25], gap="large")
 
     with tree_col:
@@ -80,6 +84,9 @@ def _render_symbol_search_pane(
             use_container_width=True,
         ):
             st.session_state["explorer_file"] = match.file_path
+            st.session_state["explorer_target_line"] = match.start_line
+            st.session_state["explorer_target_file"] = match.file_path
+            st.session_state.pop("explorer_show_full_file", None)
             st.rerun()
 
 
@@ -113,6 +120,26 @@ def _render_tree_node(node: TreeNode, selected_file: str | None) -> None:
         use_container_width=True,
     ):
         st.session_state["explorer_file"] = node.relative_path
+        st.session_state.pop("explorer_target_line", None)
+        st.session_state.pop("explorer_target_file", None)
+        st.session_state.pop("explorer_show_full_file", None)
+
+
+def _source_window(
+    content: str,
+    target_line: int,
+) -> tuple[str, int, int]:
+    """Return a bounded, numbered source window centered near a target line."""
+    lines = content.splitlines()
+    line_count = len(lines)
+    target_line = max(1, min(target_line, line_count))
+    first_line = max(1, target_line - 20)
+    last_line = min(line_count, target_line + 35)
+    window = "\n".join(
+        f"{line_number:5d} | {lines[line_number - 1]}"
+        for line_number in range(first_line, last_line + 1)
+    )
+    return window, first_line, last_line
 
 
 def _render_file_viewer(
@@ -141,7 +168,33 @@ def _render_file_viewer(
     st.caption(
         f"`{file_data.relative_path}` · {file_data.line_count} lines"
     )
-    st.code(file_data.content, language="python", line_numbers=True)
+    target_file = st.session_state.get("explorer_target_file")
+    target_line = st.session_state.get("explorer_target_line")
+    show_full = st.session_state.get("explorer_show_full_file") is True
+
+    if (
+        target_file == selected_file
+        and isinstance(target_line, int)
+        and 1 <= target_line <= file_data.line_count
+        and not show_full
+    ):
+        focused, first_line, last_line = _source_window(
+            file_data.content,
+            target_line,
+        )
+        st.caption(
+            f"Focused around line {target_line} "
+            f"(showing lines {first_line}-{last_line})."
+        )
+        st.code(focused, language="python", line_numbers=False)
+        if st.button(
+            "Show full file",
+            key=f"explorer_full_{selected_file}",
+        ):
+            st.session_state["explorer_show_full_file"] = True
+            st.rerun()
+    else:
+        st.code(file_data.content, language="python", line_numbers=True)
 
     if code_service is not None and dep_service is not None:
         _render_file_symbol_explainer(
@@ -212,6 +265,7 @@ def _render_file_symbol_explainer(
                 result,
                 ref_options[ref_sel].name,
                 key_prefix=f"explorer_ref_{file_path}",
+                class_name=ref_options[ref_sel].class_name,
             )
 
     with dep_tab:
@@ -222,6 +276,9 @@ def _render_file_symbol_explainer(
                 for idx, imp_path in enumerate(deps.imports):
                     if st.button(imp_path, key=f"dep_imp_{file_path}_{idx}_{imp_path}"):
                         st.session_state["explorer_file"] = imp_path
+                        st.session_state.pop("explorer_target_line", None)
+                        st.session_state.pop("explorer_target_file", None)
+                        st.session_state.pop("explorer_show_full_file", None)
                         st.rerun()
             else:
                 st.caption("No internal Python imports.")
@@ -231,6 +288,9 @@ def _render_file_symbol_explainer(
                 for idx, rev_path in enumerate(deps.imported_by):
                     if st.button(rev_path, key=f"dep_rev_{file_path}_{idx}_{rev_path}"):
                         st.session_state["explorer_file"] = rev_path
+                        st.session_state.pop("explorer_target_line", None)
+                        st.session_state.pop("explorer_target_file", None)
+                        st.session_state.pop("explorer_show_full_file", None)
                         st.rerun()
             else:
                 st.caption("No internal files import this file.")
