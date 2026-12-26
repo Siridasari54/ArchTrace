@@ -23,7 +23,9 @@ def _seed_feature_repo(repo_dir: Path) -> None:
     (repo_dir / "services" / "client.py").write_text(
         "import httpx\n\n"
         "def fetch_status(url: str) -> str:\n"
-        "    return httpx.get(url, timeout=5).text\n",
+        "    return httpx.get(url, timeout=5).text\n\n"
+        "def unused_admin_call(url: str) -> str:\n"
+        "    return httpx.delete(url, timeout=5).text\n",
         encoding="utf-8",
     )
     (repo_dir / "api" / "routes.py").write_text(
@@ -87,29 +89,28 @@ def _discover(tmp_path: Path):
     return features, report
 
 
-def test_routes_grouped_by_path_prefix(tmp_path: Path) -> None:
+def test_routes_with_same_prefix_remain_separate(tmp_path: Path) -> None:
     features, _ = _discover(tmp_path)
 
     route_features = [f for f in features if f.entry_kinds == ("route_handler",)]
-    # /report and /report/status merge; /health stays separate.
-    assert len(route_features) == 2
-    report_feature = next(f for f in route_features if "report" in f.title_hint)
-    assert len(report_feature.entry_points) == 2
-    assert any("create_report" in ep for ep in report_feature.entry_points)
-    assert any("report_status" in ep for ep in report_feature.entry_points)
+    assert len(route_features) == 3
+    assert all(len(feature.entry_points) == 1 for feature in route_features)
+    assert {feature.title_hint for feature in route_features} == {
+        "API route /report",
+        "API route /report/status",
+        "API route /health",
+    }
 
 
-def test_script_main_becomes_feature_but_dev_script_excluded(
+def test_standalone_script_is_not_a_user_feature(
     tmp_path: Path,
 ) -> None:
     features, _ = _discover(tmp_path)
 
     script_features = [f for f in features if "script_main" in f.entry_kinds]
-    assert len(script_features) == 1
-    assert "ingest.py" in script_features[0].files[0] or any(
-        "ingest.py" in f for f in script_features[0].files
-    )
+    assert not script_features
     assert not any("seed_data" in ep for f in features for ep in f.entry_points)
+    assert not any("ingest.py" in ep for f in features for ep in f.entry_points)
 
 
 def test_external_and_storage_calls_classified(tmp_path: Path) -> None:
@@ -120,10 +121,8 @@ def test_external_and_storage_calls_classified(tmp_path: Path) -> None:
     )
     assert any("httpx" in c for c in route_feature.external_calls)
 
-    script_feature = next(
-        f for f in features if "script_main" in f.entry_kinds
-    )
-    assert any("sqlite3" in c for c in script_feature.storage_calls)
+    assert not any("delete" in c for c in route_feature.external_calls)
+    assert not any(f.storage_calls for f in features)
 
 
 def test_feature_steps_and_files_are_verified(tmp_path: Path) -> None:
@@ -176,4 +175,4 @@ def test_is_dev_script_prefixes() -> None:
     assert _is_dev_script(entry("scripts/seed_data.py"))
     assert _is_dev_script(entry("eval_bench.py"))
     assert _is_dev_script(entry("test_smoke.py"))
-    assert not _is_dev_script(entry("scripts/ingest.py"))
+    assert _is_dev_script(entry("scripts/ingest.py"))

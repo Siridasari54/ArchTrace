@@ -51,6 +51,7 @@ class Feature:
     functions: tuple[str, ...]
     files: tuple[str, ...]
     flow_edges: tuple[str, ...] = ()
+    function_ids: tuple[str, ...] = ()
 
 
 def _resolve_target_nodes(
@@ -110,7 +111,10 @@ def detect_features(
         seen.add(key)
         functions: list[str] = []
         files: set[str] = set()
+        function_ids: list[str] = []
         for node_id in _resolve_target_nodes(entry, graph):
+            if node_id not in function_ids:
+                function_ids.append(node_id)
             node_data = graph.nodes.get(node_id)
             if node_data is not None:
                 fpath = str(node_data.get("file_path", ""))
@@ -128,7 +132,10 @@ def detect_features(
             )
             for raw_path in flow.callee_paths:
                 for raw_id in raw_path:
-                    data = graph.nodes.get(raw_id.removesuffix(_CYCLE_SUFFIX))
+                    clean_id = raw_id.removesuffix(_CYCLE_SUFFIX)
+                    if clean_id in graph and clean_id not in function_ids:
+                        function_ids.append(clean_id)
+                    data = graph.nodes.get(clean_id)
                     if data is None:
                         continue
                     fpath = str(data.get("file_path", ""))
@@ -159,6 +166,7 @@ def detect_features(
                 functions=tuple(functions),
                 files=tuple(sorted(files)),
                 flow_edges=tuple(getattr(entry, "flow_edges", ())),
+                function_ids=tuple(function_ids),
             )
         )
     return tuple(features)
