@@ -122,4 +122,71 @@ class TestCallGraphBuilder:
             "rec.py::ping (cycle)" in path for path in mutual_flow.callee_paths
         )
 
+    def test_instance_methods_resolve_and_unrelated_get_does_not(self) -> None:
+        """``var = Class()`` binds var.method(); ``dict.get`` stays unresolved.
+
+        Regression: the old repo-wide unique-name fallback resolved
+        ``mapping.get(...)`` to ``Cache.get`` — a false edge.
+        """
+        sources = {
+            "cache.py": (
+                "class Cache:\n"
+                "    def get(self, key):\n"
+                "        return key\n"
+            ),
+            "app.py": (
+                "from cache import Cache\n\n"
+                "def run(data):\n"
+                "    cache = Cache()\n"
+                "    mapping = {'a': 1}\n"
+                "    return cache.get(mapping.get('a'))\n"
+            ),
+        }
+
+        _builder, graph, call_sites = _build_call_graph_from_sources(sources)
+
+        # The instance method resolves through the constructor binding.
+        assert graph.has_edge("app.py::run", "cache.py::Cache.get")
+
+        # ``mapping.get`` must NOT resolve to ``Cache.get``.
+        mapping_site = next(
+            s for s in call_sites if s.callee_expression == "mapping.get"
+        )
+        assert mapping_site.callee_id is None
+
+    def test_resolves_method_on_unannotated_forwarded_argument(self) -> None:
+        sources = {
+            "generation.py": (
+                "class Generator:\n"
+                "    def generate(self, query):\n"
+                "        return query\n"
+            ),
+            "pipeline.py": (
+                "from generation import Generator\n\n"
+                "class Verifier:\n"
+                "    def verify(self, query, generator):\n"
+                "        return generator.generate(query)\n\n"
+                "class Pipeline:\n"
+                "    def __init__(self, generator: Generator):\n"
+                "        self.generator = generator\n"
+                "        self.verifier = Verifier()\n\n"
+                "    def query(self, question):\n"
+                "        return self.verifier.verify(question, self.generator)\n"
+            ),
+        }
+
+        _builder, graph, call_sites = _build_call_graph_from_sources(sources)
+
+        assert graph.has_edge(
+            "pipeline.py::Verifier.verify",
+            "generation.py::Generator.generate",
+        )
+        generate_call = next(
+            site
+            for site in call_sites
+            if site.caller_id == "pipeline.py::Verifier.verify"
+            and site.callee_expression == "generator.generate"
+        )
+        assert generate_call.callee_id == "generation.py::Generator.generate"
+
 

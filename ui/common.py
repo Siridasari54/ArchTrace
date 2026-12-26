@@ -61,10 +61,12 @@ def connect_repository(
             "symbol_explain_cache",
             "hotspots_result",
             "arch_bundle",
+            "parts_bundle",
             "module_responsibilities",
             "modules_force_refresh",
             "feature_bundle",
             "feature_understanding",
+            "feature_understanding_v2",
             "features_force_refresh",
         ):
             st.session_state.pop(key, None)

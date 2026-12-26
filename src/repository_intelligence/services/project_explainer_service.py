@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import os
+import uuid
 from collections.abc import Callable
 from pathlib import Path, PurePosixPath
 
@@ -23,18 +25,31 @@ from repository_intelligence.core.models import (
 )
 from repository_intelligence.agent.citations import sanitize_answer_text
 from repository_intelligence.analysis.user_features import (
-    discover_user_features,
+    FeatureEvidence,
 )
 from repository_intelligence.explainer.evidence import (
-    collect_module_evidence,
     collect_project_evidence,
+    scan_placeholder_files,
 )
-from repository_intelligence.explainer.explainer import ProjectExplainer
+from repository_intelligence.explainer.module_evidence import (
+    collect_module_evidence,
+)
+from repository_intelligence.explainer.explainer import (
+    _FEATURE_GUIDANCE,
+    ProjectExplainer,
+    _PROJECT_GUIDE_GUIDANCE,
+)
 from repository_intelligence.explainer.models import (
     ProjectEvidence,
     ProjectExplanation,
 )
+from repository_intelligence.explainer.reachability import (
+    compute_reachable_files,
+    compute_reachable_functions,
+)
 from repository_intelligence.explainer.validation import (
+    guide_structure_problems,
+    validate_guide_disabled_claims,
     validate_guide_technologies,
 )
 from repository_intelligence.insights.architecture import choose_module_key_fn
@@ -48,6 +63,29 @@ from repository_intelligence.storage.explanation_store import (
 )
 
 logger = logging.getLogger(__name__)
+
+# Bump whenever the guide evidence schema or validation contract changes so
+# pre-existing SQLite rows generated under older formats are never served.
+PROJECT_GUIDE_CACHE_VERSION = "v3-5section-strict"
+FEATURE_CACHE_VERSION = "v1-evidence-selected"
+
+
+def _guide_cache_fingerprint(repo_fingerprint: str) -> str:
+    """Bind cached Project Guides to both repo state and guide contract."""
+    prompt_digest = hashlib.sha256(
+        _PROJECT_GUIDE_GUIDANCE.encode("utf-8")
+    ).hexdigest()[:16]
+    combined = f"{PROJECT_GUIDE_CACHE_VERSION}:{prompt_digest}:{repo_fingerprint}"
+    return hashlib.sha256(combined.encode("utf-8")).hexdigest()
+
+
+def _feature_cache_fingerprint(repo_fingerprint: str) -> str:
+    """Bind cached feature summaries to the structured evidence contract."""
+    prompt_digest = hashlib.sha256(
+        _FEATURE_GUIDANCE.encode("utf-8")
+    ).hexdigest()[:16]
+    combined = f"{FEATURE_CACHE_VERSION}:{prompt_digest}:{repo_fingerprint}"
+    return hashlib.sha256(combined.encode("utf-8")).hexdigest()
 
 
 def _resolve_cited_path(
@@ -171,6 +209,7 @@ class ProjectExplainerService:
                 entry_report=report,
             ),
             call_graph=call_graph,
+            call_sites=call_sites,
             entry_report=report,
         )
 
@@ -192,12 +231,41 @@ class ProjectExplainerService:
             else [p.file_path for p in analysis.files]
         )
         key_fn = choose_module_key_fn(file_paths)
+        reachable_files = (
+            compute_reachable_files(
+                call_graph,
+                entry_report,
+                file_graph=file_graph,
+                call_sites=call_sites,
+            )
+            if call_graph is not None and entry_report is not None
+            else None
+        )
+        reachable_functions = (
+            compute_reachable_functions(
+                call_graph,
+                entry_report,
+                file_graph=file_graph,
+                call_sites=call_sites,
+            )
+            if call_graph is not None and entry_report is not None
+            else None
+        )
+        placeholder_files = scan_placeholder_files(
+            repo_result,
+            analysis,
+            settings=self._settings,
+            reachable_files=reachable_files,
+        )
         modules = collect_module_evidence(
             analysis,
             key_fn=key_fn,
             call_graph=call_graph,
             call_sites=call_sites,
             entry_report=entry_report,
+            reachable_files=reachable_files,
+            placeholder_files=placeholder_files,
+            reachable_functions=reachable_functions,
         )
         return self._generate(
             repo_result,
@@ -214,28 +282,19 @@ class ProjectExplainerService:
         repo_result: RepositoryIngestionResult,
         analysis: RepositoryAnalysisResult,
         *,
-        call_graph: nx.DiGraph | None = None,
-        call_sites: list[FunctionCallSite] | tuple[FunctionCallSite, ...] = (),
-        entry_report: EntryPointReport | None = None,
+        features: tuple[FeatureEvidence, ...],
         force_refresh: bool = False,
     ) -> ProjectExplanation:
-        """Return cached or freshly generated user-facing feature text."""
-        if call_graph is None or entry_report is None:
-            return ProjectExplanation(error="Feature discovery requires analysis graphs.")
-        features = discover_user_features(
-            repo_result,
-            analysis,
-            call_graph=call_graph,
-            call_sites=call_sites,
-            entry_report=entry_report,
-        )
+        """Return cached or generated feature summaries for shared evidence."""
         return self._generate(
             repo_result,
             analysis,
             file_graph=None,
             force_refresh=force_refresh,
             kind="features",
-            generate=self._explainer.explain_user_features,
+            generate=lambda _: self._explainer.explain_user_features(
+                features
+            ),
             evidence=features,
         )
 
@@ -250,34 +309,76 @@ class ProjectExplainerService:
         generate: Callable[[object], str],
         evidence: object,
         call_graph: nx.DiGraph | None = None,
+        call_sites: list[FunctionCallSite] | tuple[FunctionCallSite, ...] = (),
         entry_report: EntryPointReport | None = None,
     ) -> ProjectExplanation:
         """Shared cache-check → evidence → LLM → store pipeline."""
         root = Path(repo_result.local_path).resolve()
         collected = self._collect_files(root)
         fingerprint = compute_analysis_fingerprint(root, collected)
+        cache_key = (
+            _guide_cache_fingerprint(fingerprint)
+            if kind == "guide"
+            else _feature_cache_fingerprint(fingerprint)
+            if kind == "features"
+            else fingerprint
+        )
         slug = repo_result.repository.slug
         details = _guide_details_markdown(evidence) if kind == "guide" else ""
 
         if not force_refresh:
-            cached = self._store.get(slug, fingerprint, kind=kind)
-            if cached is not None:
-                logger.info("Reusing cached %s for %s", kind, slug)
+            cached = self._store.get(slug, cache_key, kind=kind)
+            if cached is not None and (
+                kind != "guide" or not guide_structure_problems(cached)
+            ):
+                gen_id = f"cache-{cache_key[:12]}"
+                logger.info(
+                    "Reusing cached %s for %s (generation_id=%s)",
+                    kind,
+                    slug,
+                    gen_id,
+                )
                 return ProjectExplanation(
-                    markdown=self._verify_citations(cached, root),
+                    markdown=(
+                        cached
+                        if kind == "features"
+                        else self._verify_citations(cached, root)
+                    ),
                     from_cache=True,
                     details_markdown=details,
+                    generation_id=gen_id,
                 )
 
+        gen_id = uuid.uuid4().hex[:12]
         try:
             markdown = generate(evidence)
         except AgentConfigurationError as exc:
-            return ProjectExplanation(error=str(exc), details_markdown=details)
+            return ProjectExplanation(
+                error=str(exc), details_markdown=details, generation_id=gen_id
+            )
         except Exception as exc:
             logger.warning("%s generation failed: %s", kind, exc)
             return ProjectExplanation(
-                error=f"Generation failed: {exc}", details_markdown=details
+                error=f"Generation failed: {exc}",
+                details_markdown=details,
+                generation_id=gen_id,
             )
+
+        if kind == "guide":
+            problems = guide_structure_problems(markdown)
+            if problems:
+                logger.warning(
+                    "Guide generation %s for %s failed structure validation: %s",
+                    gen_id,
+                    slug,
+                    "; ".join(problems),
+                )
+                return ProjectExplanation(
+                    error="Generated project guide is incomplete: "
+                    + "; ".join(problems),
+                    details_markdown=details,
+                    generation_id=gen_id,
+                )
 
         if kind == "guide" and isinstance(evidence, ProjectEvidence):
             markdown, unverified = validate_guide_technologies(
@@ -287,6 +388,13 @@ class ProjectExplainerService:
                 call_graph=call_graph,
                 entry_report=entry_report,
                 dependency_files=evidence.dependency_files,
+                file_graph=file_graph,
+                call_sites=call_sites,
+            )
+            markdown, disabled_flagged = validate_guide_disabled_claims(
+                markdown,
+                placeholder_signals=evidence.placeholder_signals,
+                disabled_terms=evidence.disabled_feature_terms,
             )
             if unverified:
                 logger.info(
@@ -294,10 +402,24 @@ class ProjectExplainerService:
                     slug,
                     ", ".join(unverified),
                 )
+            if disabled_flagged:
+                logger.info(
+                    "Guide for %s marked disabled/placeholder claims: %s",
+                    slug,
+                    ", ".join(disabled_flagged),
+                )
 
-        markdown = self._verify_citations(markdown, root)
-        self._store.save(slug, fingerprint, markdown, kind=kind)
-        return ProjectExplanation(markdown=markdown, details_markdown=details)
+        if kind != "features":
+            markdown = self._verify_citations(markdown, root)
+        self._store.save(slug, cache_key, markdown, kind=kind)
+        logger.info(
+            "Saved fresh %s for %s (generation_id=%s)", kind, slug, gen_id
+        )
+        return ProjectExplanation(
+            markdown=markdown,
+            details_markdown=details,
+            generation_id=gen_id,
+        )
 
     def _verify_citations(self, markdown: str, root: Path) -> str:
         """Mark ``file:line`` citations that cannot be verified in the repo.

@@ -90,7 +90,10 @@ def _build_evidence(
 ) -> dict[str, object]:
     """Assemble verified facts about the symbol for the prompt."""
     references = code_service.find_references(
-        repo_path, match.name, file_paths=list(file_paths)
+        repo_path,
+        match.name,
+        file_paths=list(file_paths),
+        class_name=match.class_name,
     )
     snippet = _read_snippet(repo_path, match, settings)
     return {

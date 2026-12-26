@@ -65,6 +65,39 @@ def parse_retry_after_seconds(exc: Exception, *, max_wait: float = 8.0) -> float
     return max(0.25, min(max_wait, amount))
 
 
+_TRUNCATED_FINISH_REASONS = frozenset(
+    {"length", "max_tokens", "max_output_tokens"}
+)
+_FINISH_REASON_KEYS = (
+    "finish_reason",
+    "stop_reason",
+    "finishReason",
+    "stopReason",
+)
+
+
+def llm_finish_reason(response: object) -> str | None:
+    """Extract a provider finish/stop reason from an LLM response, if present."""
+    for attr in ("response_metadata", "additional_kwargs"):
+        meta = getattr(response, attr, None)
+        if not isinstance(meta, dict):
+            continue
+        for key in _FINISH_REASON_KEYS:
+            value = meta.get(key)
+            if isinstance(value, str) and value.strip():
+                return value.strip().lower()
+    return None
+
+
+def is_truncated_llm_response(response: object) -> bool:
+    """Return True when the provider reports the response hit its token cap.
+
+    Returns False when no finish metadata is present — absence of metadata
+    is not evidence of truncation.
+    """
+    return llm_finish_reason(response) in _TRUNCATED_FINISH_REASONS
+
+
 def invoke_with_retry(
     fn: Callable[[], T],
     *,

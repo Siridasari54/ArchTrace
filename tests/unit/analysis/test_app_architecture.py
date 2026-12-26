@@ -204,3 +204,37 @@ def test_classify_unresolved_call_detects_external_and_storage() -> None:
         site("open", "open"), import_roots={}, internal_roots=internal
     )
     assert cat == "storage"
+
+
+def test_classify_unresolved_call_skips_constructors_uses_instances() -> None:
+    """Client construction is not an API call; instance calls resolve."""
+    from repository_intelligence.core.models import FunctionCallSite
+
+    def site(expr: str, name: str) -> FunctionCallSite:
+        return FunctionCallSite(
+            caller_id="f.py::fn",
+            caller_name="fn",
+            caller_file="f.py",
+            callee_expression=expr,
+            callee_name=name,
+            line_number=1,
+            callee_id=None,
+        )
+
+    import_roots = {"Groq": "groq"}
+
+    # ``client = Groq(...)`` — instantiation alone is not an API request.
+    cat, _ = classify_unresolved_call(
+        site("Groq", "Groq"), import_roots=import_roots, internal_roots=set()
+    )
+    assert cat is None
+
+    # ``client.audio.transcriptions.create(...)`` on a groq-bound instance
+    # IS the real external call.
+    cat, mod = classify_unresolved_call(
+        site("client.audio.transcriptions.create", "create"),
+        import_roots=import_roots,
+        internal_roots=set(),
+        instance_roots={"client": "groq"},
+    )
+    assert cat == "external" and mod == "groq"

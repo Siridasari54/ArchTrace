@@ -121,6 +121,105 @@ _APP_CSS = """
     padding: 0.65rem 0.85rem;
     background: rgba(148, 163, 184, 0.035);
   }
+  .atfd {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    margin: 0.4rem 0 0.9rem 0;
+  }
+  .atfd-step {
+    width: 100%;
+    max-width: 560px;
+    border: 1px solid rgba(148, 163, 184, 0.28);
+    border-radius: 10px;
+    padding: 0.6rem 0.85rem;
+    background: rgba(148, 163, 184, 0.05);
+  }
+  .atfd-step.atfd-start {
+    border-color: rgba(59, 130, 246, 0.45);
+    background: rgba(59, 130, 246, 0.07);
+  }
+  .atfd-step.atfd-output {
+    border-color: rgba(16, 185, 129, 0.45);
+    background: rgba(16, 185, 129, 0.07);
+  }
+  .atfd-step.atfd-external {
+    border-color: rgba(245, 158, 11, 0.40);
+  }
+  .atfd-step.atfd-storage {
+    border-color: rgba(16, 185, 129, 0.35);
+  }
+  .atfd-head {
+    display: flex;
+    align-items: center;
+    gap: 0.55rem;
+    flex-wrap: wrap;
+  }
+  .atfd-num {
+    flex: 0 0 auto;
+    width: 1.55rem;
+    height: 1.55rem;
+    border-radius: 999px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 0.78rem;
+    font-weight: 700;
+    background: rgba(59, 130, 246, 0.18);
+    border: 1px solid rgba(59, 130, 246, 0.45);
+    color: #93c5fd;
+  }
+  .atfd-title {
+    font-size: 0.92rem;
+    font-weight: 600;
+    letter-spacing: -0.01em;
+  }
+  .atfd-line {
+    margin-top: 0.3rem;
+    font-size: 0.82rem;
+    line-height: 1.45;
+    color: #94a3b8;
+  }
+  .atfd-arrow {
+    color: #64748b;
+    font-size: 1.05rem;
+    line-height: 1.2;
+    padding: 0.1rem 0;
+    user-select: none;
+  }
+  .atfd-branches {
+    display: flex;
+    gap: 0.6rem;
+    justify-content: center;
+    flex-wrap: wrap;
+    width: 100%;
+    max-width: 560px;
+  }
+  .atfd-branch {
+    flex: 1 1 0;
+    min-width: 150px;
+    border: 1px dashed rgba(245, 158, 11, 0.45);
+    border-radius: 8px;
+    padding: 0.45rem 0.6rem;
+    background: rgba(245, 158, 11, 0.06);
+    text-align: center;
+  }
+  .atfd-branch-label {
+    font-size: 0.78rem;
+    font-weight: 600;
+    color: #fbbf24;
+  }
+  .atfd-branch-target {
+    font-size: 0.76rem;
+    color: #94a3b8;
+    margin-top: 0.15rem;
+  }
+  .atfd-caption {
+    font-size: 0.78rem;
+    color: #64748b;
+    text-align: center;
+    margin: 0.55rem 0 0.15rem 0;
+  }
 </style>
 """
 

@@ -120,23 +120,58 @@ class _EntryPointVisitor(ast.NodeVisitor):
         self._cli_objects: set[str] = set()
         self._has_main_guard = False
         self._streamlit_used = False
+        self._streamlit_module_calls = False
+        self._st_names: set[str] = set()
         self._langgraph_nodes: list[str] = []
         self._langgraph_targets: list[str] = []
         self._langgraph_edges: list[str] = []
         self._langgraph_entry: str = ""
         self._router_prefixes: list[str] = []
+        self._relative_imports: set[str] = set()
+        self._nested = 0  # >0 inside function/class bodies
+
+    # -- nesting ---------------------------------------------------------
+    def _nested_visit(self, node: ast.AST) -> None:
+        self._nested += 1
+        self.generic_visit(node)
+        self._nested -= 1
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:
+        self._nested_visit(node)
+
+    def visit_Lambda(self, node: ast.Lambda) -> None:
+        self._nested_visit(node)
 
     # -- imports ---------------------------------------------------------
     def visit_Import(self, node: ast.Import) -> None:
         for alias in node.names:
             root_name = alias.name.split(".", 1)[0]
-            if root_name == "streamlit":
+            # Only a top-level import marks a runnable Streamlit script —
+            # function-level `import streamlit` is a lazy session-state
+            # read inside a library module, not an app entry point.
+            if root_name == "streamlit" and not self._nested:
                 self._streamlit_used = True
+                if alias.name == "streamlit":
+                    self._st_names.add(alias.asname or "streamlit")
         self.generic_visit(node)
 
     def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
-        if node.module == "streamlit":
+        if node.module == "streamlit" and not self._nested:
             self._streamlit_used = True
+            for alias in node.names:
+                if alias.name != "*":
+                    self._st_names.add(alias.asname or alias.name)
+        # `from . import main` / `from ..pkg import bp` — the imported name
+        # may be a Blueprint/APIRouter defined in a sibling module; its
+        # @name.route decorators are route registrations.
+        if node.level and node.module is None:
+            for alias in node.names:
+                if alias.name != "*":
+                    self._relative_imports.add(alias.name)
+        elif node.level:
+            for alias in node.names:
+                if alias.name != "*":
+                    self._relative_imports.add(alias.asname or alias.name)
         self.generic_visit(node)
 
     # -- assignments -----------------------------------------------------
@@ -189,12 +224,16 @@ class _EntryPointVisitor(ast.NodeVisitor):
 
     # -- function defs (route / CLI decorators) --------------------------
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
+        self._nested += 1
         self._check_function(node)
         self.generic_visit(node)
+        self._nested -= 1
 
     def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
+        self._nested += 1
         self._check_function(node)
         self.generic_visit(node)
+        self._nested -= 1
 
     def _check_function(self, node: ast.FunctionDef | ast.AsyncFunctionDef) -> None:
         for dec in node.decorator_list:
@@ -258,8 +297,13 @@ class _EntryPointVisitor(ast.NodeVisitor):
         base = func.value
         if isinstance(base, ast.Name) and base.id in self._app_objects:
             return self._app_objects[base.id]
-        # Router-style: @router.get(...) / @bp.route(...) registrations
-        if isinstance(base, ast.Name) and base.id in {"router", "bp", "blueprint"}:
+        # Router-style: @router.get(...) / @bp.route(...) registrations,
+        # including blueprint objects imported from sibling modules
+        # (`from . import main` then `@main.route(...)`).
+        if isinstance(base, ast.Name) and (
+            base.id in {"router", "bp", "blueprint"}
+            or base.id in self._relative_imports
+        ):
             return "router"
         return None
 
@@ -278,6 +322,18 @@ class _EntryPointVisitor(ast.NodeVisitor):
     # -- django / fastapi / langgraph call patterns -----------------------
     def visit_Call(self, node: ast.Call) -> None:
         func = node.func
+        # A runnable Streamlit script renders via module-level ``st.*``
+        # calls; modules that only use Streamlit inside functions are UI
+        # component libraries, not entry points.
+        if not self._nested and self._st_names:
+            if isinstance(func, ast.Attribute):
+                if (
+                    isinstance(func.value, ast.Name)
+                    and func.value.id in self._st_names
+                ):
+                    self._streamlit_module_calls = True
+            elif isinstance(func, ast.Name) and func.id in self._st_names:
+                self._streamlit_module_calls = True
         name = ""
         if isinstance(func, ast.Attribute):
             name = func.attr
@@ -408,7 +464,7 @@ def _finish_file_entries(visitor: _EntryPointVisitor) -> None:
                 )
                 break
     name = PurePosixPath(visitor._file_path).name
-    if visitor._streamlit_used:
+    if visitor._streamlit_used and visitor._streamlit_module_calls:
         visitor.entries.append(
             EntryPoint(
                 kind="streamlit_app",
@@ -419,7 +475,13 @@ def _finish_file_entries(visitor: _EntryPointVisitor) -> None:
                 confidence=_BEST_EFFORT,
             )
         )
-    if name in _SCRIPT_NAME_CANDIDATES and not visitor._has_main_guard:
+    if (
+        name in _SCRIPT_NAME_CANDIDATES
+        and not visitor._has_main_guard
+        # A file that already yielded a real entry (framework app, routes,
+        # streamlit script) is covered — the name guess adds only noise.
+        and not visitor.entries
+    ):
         visitor.entries.append(
             EntryPoint(
                 kind="script_candidate",

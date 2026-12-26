@@ -180,6 +180,7 @@ class CodeIntelligenceService:
         symbol_name: str,
         *,
         file_paths: Sequence[str] | None = None,
+        class_name: str | None = None,
     ) -> list[SymbolReference]:
         """Find best-effort static AST references to a symbol across repository files."""
         root_path = Path(repo_path)
@@ -212,6 +213,7 @@ class CodeIntelligenceService:
                     file_data.content,
                     symbol_name=target,
                     file_path=file_data.relative_path,
+                    class_name=class_name,
                 )
             )
 

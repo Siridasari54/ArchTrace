@@ -13,10 +13,6 @@ from repository_intelligence.analysis.app_architecture import (
     ArchFlow,
     ArchNode,
 )
-from repository_intelligence.analysis.system_architecture import (
-    ArchComponent,
-    SystemArchitecture,
-)
 
 _KIND_STYLE = {
     "start": {
@@ -53,112 +49,6 @@ _KIND_STYLE = {
 
 _CLUSTER_COLORS = ("#f1f5f9", "#fefce8", "#f0fdf4", "#fff7ed", "#fdf2f8")
 _MAX_NODES_PER_CLUSTER_LABEL = 40
-
-
-_SYSTEM_ROLE_STYLE = {
-    "entry_point": {
-        "shape": "ellipse",
-        "fill": "#dbeafe",
-        "color": "#2563eb",
-        "style": "filled",
-    },
-    "user_interface": {
-        "shape": "box",
-        "fill": "#fdf2f8",
-        "color": "#db2777",
-        "style": "rounded,filled",
-    },
-    "api_layer": {
-        "shape": "box",
-        "fill": "#e0f2fe",
-        "color": "#0284c7",
-        "style": "rounded,filled",
-    },
-    "ai_workflow": {
-        "shape": "box",
-        "fill": "#f5f3ff",
-        "color": "#7c3aed",
-        "style": "rounded,filled",
-    },
-    "core_logic": {
-        "shape": "box",
-        "fill": "#f8fafc",
-        "color": "#64748b",
-        "style": "rounded,filled",
-    },
-    "storage": {
-        "shape": "cylinder",
-        "fill": "#dcfce7",
-        "color": "#16a34a",
-        "style": "filled",
-    },
-    "external": {
-        "shape": "hexagon",
-        "fill": "#ffedd5",
-        "color": "#ea580c",
-        "style": "filled",
-    },
-}
-
-
-def render_system_dot(
-    architecture: SystemArchitecture,
-    *,
-    highlight_component_id: str | None = None,
-) -> str:
-    """Return a Graphviz DOT digraph for the system component diagram."""
-    lines = [
-        'digraph "system" {',
-        '  rankdir=LR;',
-        '  bgcolor="transparent";',
-        '  pad=0.4;',
-        '  nodesep=0.45;',
-        '  ranksep=0.9;',
-        '  node [fontname="Helvetica", fontsize=10];',
-        '  edge [fontname="Helvetica", fontsize=9, color="#94a3b8"];',
-    ]
-    by_id = {c.component_id: c for c in architecture.components}
-    for component in architecture.components:
-        lines.append(f"  {_system_node_stmt(component, highlight_component_id)}")
-    for edge in architecture.edges:
-        if edge.src not in by_id or edge.dst not in by_id:
-            continue
-        if edge.kind == "calls":
-            plural = "s" if edge.weight != 1 else ""
-            label = (
-                f' [label="{edge.weight} call site{plural}",'
-                ' color="#ea580c", style=bold]'
-            )
-        else:
-            plural = "s" if edge.weight != 1 else ""
-            label = (
-                f' [label="{edge.weight} import{plural}"]'
-                if edge.weight > 1
-                else ""
-            )
-        lines.append(
-            f'  "{_dot_id(edge.src)}" -> "{_dot_id(edge.dst)}"{label};'
-        )
-    lines.append("}")
-    return "\n".join(lines)
-
-
-def _system_node_stmt(component: ArchComponent, highlight: str | None) -> str:
-    """One DOT node statement styled by component role."""
-    style = _SYSTEM_ROLE_STYLE.get(component.role, _SYSTEM_ROLE_STYLE["core_logic"])
-    attrs = [
-        f'shape={style["shape"]}',
-        f'style="{style["style"]}"',
-        f'fillcolor="{style["fill"]}"',
-        f'color="{style["color"]}"',
-    ]
-    if highlight is not None and component.component_id == highlight:
-        attrs += ['penwidth=3', 'color="#d97706"', 'fillcolor="#fef3c7"']
-    label = _esc(component.label)
-    return (
-        f'"{_dot_id(component.component_id)}" [label="{label}", '
-        f'{", ".join(attrs)}];'
-    )
 
 
 def render_flow_dot(flow: ArchFlow, *, highlight_node_id: str | None = None) -> str:

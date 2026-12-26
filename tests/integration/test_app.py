@@ -18,6 +18,11 @@ from repository_intelligence.agent.schemas import (
 )
 from repository_intelligence.explainer import ProjectExplanation
 from repository_intelligence.ingestion.repository_cloner import RepositoryCloner
+from repository_intelligence.storage.analysis_cache import SQLiteAnalysisCache
+from repository_intelligence.storage.explanation_store import (
+    SQLiteExplanationStore,
+)
+from repository_intelligence.storage.sqlite_store import SQLiteMetadataStore
 
 APP_PATH = Path(__file__).resolve().parents[2] / "app.py"
 
@@ -66,12 +71,22 @@ def _patch_repo_clone(
         "resolve_target_path",
         lambda self, repo_ref: (clone_base / repo_ref.slug).resolve(),
     )
+    # All SQLite-backed services must use the tmp database — never the
+    # developer's real data/repomind.db.
     monkeypatch.setattr(
-        "repository_intelligence.services.code_intelligence_service.SQLiteMetadataStore",
-        lambda _path: __import__(
-            "repository_intelligence.storage.sqlite_store",
-            fromlist=["SQLiteMetadataStore"],
-        ).SQLiteMetadataStore(db_path),
+        "repository_intelligence.services.code_intelligence_service."
+        "SQLiteMetadataStore",
+        lambda _path: SQLiteMetadataStore(db_path),
+    )
+    monkeypatch.setattr(
+        "repository_intelligence.services.code_intelligence_service."
+        "SQLiteAnalysisCache",
+        lambda _path: SQLiteAnalysisCache(db_path),
+    )
+    monkeypatch.setattr(
+        "repository_intelligence.services.project_explainer_service."
+        "SQLiteExplanationStore",
+        lambda _path: SQLiteExplanationStore(db_path),
     )
     monkeypatch.setattr("shutil.which", lambda _: "git")
 
@@ -98,8 +113,11 @@ def _patch_repo_clone(
     ) -> ProjectExplanation:
         return ProjectExplanation(
             markdown=(
-                "## 1. What This Project Does\nA small demo app.\n"
-                "## 6. Where To Start Reading\nRead app.py first.\n"
+                "## What is this project?\nA small demo app.\n"
+                "## Who uses it and what can they do?\nDevelopers explore it.\n"
+                "## How does it work?\nIt authenticates users.\n"
+                "## Technologies and why they are used\nPython.\n"
+                "## Limitations and unfinished parts\nNone detected.\n"
             )
         )
 
@@ -225,8 +243,8 @@ def test_app_runs_phases_2_to_5_end_to_end(
     assert subheaders == ["Project Guide"]
     assert not at.metric
     expander_labels = [e.label for e in at.expander]
-    assert "1. What This Project Does" in expander_labels
-    assert "6. Where To Start Reading" in expander_labels
+    assert "What is this project?" in expander_labels
+    assert "Limitations and unfinished parts" in expander_labels
     assert any(b.label == "Regenerate guide" for b in at.button)
 
     # Execution Flow: workflows + call trace + code relationships
@@ -247,12 +265,15 @@ def test_app_runs_phases_2_to_5_end_to_end(
     assert not at.exception
     assert any("def authenticate()" in code.value for code in at.code)
 
-    # Project Parts: system architecture + workflow graphs + module guide
+    # Project Parts: readable journey/feature diagrams + coverage + module guide
     at.sidebar.radio[0].set_value("🧩  Project Parts").run()
     assert not at.exception
     parts_subheaders = [h.value for h in at.subheader]
-    assert "System Architecture" in parts_subheaders
-    assert "End-to-End Workflows" in parts_subheaders
+    assert "Project Overview" in parts_subheaders
+    assert "Application Workflows" in parts_subheaders
+    assert "Individual Feature Flows" in parts_subheaders
+    assert "Coverage" in parts_subheaders
+    assert "Limitations & disabled functionality" in parts_subheaders
     assert "Module Responsibilities" in parts_subheaders
 
     # Feature Understanding renders without errors

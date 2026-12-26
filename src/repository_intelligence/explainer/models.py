@@ -66,6 +66,15 @@ class ProjectEvidence:
     integration_calls: tuple[str, ...] = field(default_factory=tuple)
     code_excerpts: tuple[tuple[str, str], ...] = field(default_factory=tuple)
     placeholder_signals: tuple[str, ...] = field(default_factory=tuple)
+    docstrings: tuple[tuple[str, str], ...] = field(default_factory=tuple)
+    reachable_technology_usage: tuple[tuple[str, tuple[str, ...]], ...] = field(
+        default_factory=tuple
+    )
+    unreachable_technologies: tuple[tuple[str, tuple[str, ...]], ...] = field(
+        default_factory=tuple
+    )
+    unreachable_entry_points: tuple[str, ...] = field(default_factory=tuple)
+    disabled_feature_terms: tuple[str, ...] = field(default_factory=tuple)
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,6 +85,7 @@ class ModuleFunction:
     file_path: str
     line_number: int
     signature: str = ""
+    reachable: bool | None = None  # None = reachability unknown
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,6 +99,12 @@ class ModuleEvidence:
     imports: tuple[str, ...] = field(default_factory=tuple)
     entry_points: tuple[str, ...] = field(default_factory=tuple)
     external_calls: tuple[str, ...] = field(default_factory=tuple)
+    entry_kinds: tuple[str, ...] = field(default_factory=tuple)
+    role: str = ""
+    status: str = ""  # active | unreachable | unverified
+    flags: tuple[str, ...] = field(default_factory=tuple)
+    unreachable_files: tuple[str, ...] = field(default_factory=tuple)
+    placeholder_paths: tuple[str, ...] = field(default_factory=tuple)
 
 
 @dataclass(frozen=True, slots=True)
@@ -99,6 +115,7 @@ class ProjectExplanation:
     error: str = ""
     from_cache: bool = False
     details_markdown: str = ""
+    generation_id: str = ""
 
     @property
     def ok(self) -> bool:

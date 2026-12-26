@@ -67,33 +67,39 @@ def render_reference_panel(
     symbol_name: str,
     *,
     key_prefix: str,
+    class_name: str | None = None,
 ) -> None:
     """Show best-effort static AST references for a symbol (cached per session)."""
     cache: dict[str, object] = st.session_state.setdefault("symbol_ref_cache", {})
-    cache_key = f"{key_prefix}:{symbol_name}"
+    qualified_name = f"{class_name}.{symbol_name}" if class_name else symbol_name
+    cache_key = f"{key_prefix}:{qualified_name}"
     if cache_key not in cache:
         with st.spinner("Finding references..."):
             cache[cache_key] = code_service.find_references(
                 repo_result.local_path,
                 symbol_name,
                 file_paths=repo_result.file_paths,
+                class_name=class_name,
             )
     references = cache[cache_key]
     st.caption(f"Found {len(references)} static reference(s).")
     if references:
-        st.dataframe(
-            [
-                {
-                    "File": ref.file_path,
-                    "Line": ref.line_number,
-                    "Kind": ref.reference_kind,
-                    "Context": ref.context,
-                }
-                for ref in references
-            ],
-            use_container_width=True,
-            hide_index=True,
-        )
+        for idx, ref in enumerate(references):
+            context = ref.context or "View source location"
+            label = (
+                f"{ref.file_path}:{ref.line_number} "
+                f"[{ref.reference_kind}] {context}"
+            )
+            if st.button(
+                label,
+                key=f"{key_prefix}_ref_{idx}_{ref.file_path}_{ref.line_number}",
+                use_container_width=True,
+            ):
+                st.session_state["explorer_file"] = ref.file_path
+                st.session_state["explorer_target_file"] = ref.file_path
+                st.session_state["explorer_target_line"] = ref.line_number
+                st.session_state.pop("explorer_show_full_file", None)
+                st.rerun()
 
 
 def render_symbol_explanation(

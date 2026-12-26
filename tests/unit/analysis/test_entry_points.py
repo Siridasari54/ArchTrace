@@ -196,3 +196,45 @@ def test_unparseable_files_are_skipped(tmp_path: Path) -> None:
     report = detect_entry_points(result)
 
     assert report.entries == ()
+
+
+def test_function_level_streamlit_import_is_not_an_entry(tmp_path: Path) -> None:
+    """A library module that lazily imports streamlit inside a function
+    (e.g. to read session_state) is not a Streamlit app entry point."""
+    result = _repo(
+        tmp_path,
+        {
+            "pipeline.py": (
+                "def query(q):\n"
+                "    try:\n"
+                "        import streamlit as st\n"
+                "        if 'x' in st.session_state:\n"
+                "            pass\n"
+                "    except Exception:\n"
+                "        pass\n"
+            )
+        },
+    )
+
+    report = detect_entry_points(result)
+
+    assert not any(e.kind == "streamlit_app" for e in report.entries)
+
+
+def test_streamlit_component_module_without_module_calls(tmp_path: Path) -> None:
+    """UI helper modules that use st.* only inside functions are not
+    runnable app entries."""
+    result = _repo(
+        tmp_path,
+        {
+            "widgets.py": (
+                "import streamlit as st\n"
+                "def render():\n"
+                "    st.subheader('Hi')\n"
+            )
+        },
+    )
+
+    report = detect_entry_points(result)
+
+    assert not any(e.kind == "streamlit_app" for e in report.entries)

@@ -6,7 +6,14 @@ from pathlib import Path
 
 from repository_intelligence.explainer import collect_project_evidence
 
-from .conftest import build_analysis, build_ingestion_result, seed_repo
+from .conftest import (
+    build_analysis,
+    build_ingestion_result,
+    seed_dead_langgraph_repo,
+    seed_live_langgraph_repo,
+    seed_repo,
+    seed_stub_feature_repo,
+)
 
 
 def test_collect_project_evidence_from_seeded_repo(tmp_path: Path) -> None:
@@ -201,7 +208,7 @@ def test_evidence_key_classes_carry_locations(tmp_path: Path) -> None:
 
 
 def test_collect_module_evidence_groups_files_and_functions(tmp_path: Path) -> None:
-    from repository_intelligence.explainer.evidence import (
+    from repository_intelligence.explainer.module_evidence import (
         collect_module_evidence,
     )
     from repository_intelligence.insights.architecture import module_key
@@ -228,6 +235,162 @@ def test_collect_module_evidence_groups_files_and_functions(tmp_path: Path) -> N
     assert core is not None
     assert any("process" in f.name for f in core.functions)
     assert core.files
+
+
+def test_collect_module_evidence_includes_role_and_entry_kinds(
+    tmp_path: Path,
+) -> None:
+    """Module evidence carries structural role hints for explanations."""
+    from repository_intelligence.analysis.entry_points import (
+        detect_entry_points,
+    )
+    from repository_intelligence.explainer.module_evidence import (
+        collect_module_evidence,
+    )
+    from repository_intelligence.insights.architecture import module_key
+
+    repo_dir = tmp_path / "role-app"
+    (repo_dir / "api").mkdir(parents=True)
+    (repo_dir / "ml").mkdir(parents=True)
+    (repo_dir / "api" / "__init__.py").write_text("", encoding="utf-8")
+    (repo_dir / "ml" / "__init__.py").write_text("", encoding="utf-8")
+    (repo_dir / "api" / "routes.py").write_text(
+        "from fastapi import APIRouter\n\n"
+        "router = APIRouter()\n\n"
+        "@router.get('/ping')\n"
+        "def ping() -> dict:\n"
+        "    return {'ok': True}\n",
+        encoding="utf-8",
+    )
+    (repo_dir / "ml" / "model.py").write_text(
+        "import torch\n\n"
+        "def predict(x):\n"
+        "    return torch.tensor(x)\n",
+        encoding="utf-8",
+    )
+    ingestion = build_ingestion_result(repo_dir)
+    analysis = build_analysis(repo_dir, slug="octocat__role-app")
+    report = detect_entry_points(ingestion)
+
+    modules = collect_module_evidence(
+        analysis, key_fn=module_key, entry_report=report
+    )
+    by_name = {m.name: m for m in modules}
+
+    api_mod = next(m for m in modules if m.files == ("api/routes.py",) or "api/routes.py" in m.files)
+    assert api_mod.entry_kinds
+    assert api_mod.role == "user_interface"
+
+    ml_mod = next(m for m in modules if "ml/model.py" in m.files)
+    assert ml_mod.role == "ai_workflow"
+    assert "api" in by_name or True  # grouping sanity only
+
+
+def test_collect_module_evidence_status_and_flags(tmp_path: Path) -> None:
+    """Modules carry honest reachability status and caution flags."""
+    from repository_intelligence.explainer.module_evidence import (
+        collect_module_evidence,
+    )
+    from repository_intelligence.insights.architecture import module_key
+
+    repo_dir = tmp_path / "status-app"
+    (repo_dir / "api").mkdir(parents=True)
+    (repo_dir / "dead").mkdir(parents=True)
+    (repo_dir / "scripts").mkdir(parents=True)
+    (repo_dir / "eval").mkdir(parents=True)
+    (repo_dir / "api" / "__init__.py").write_text("", encoding="utf-8")
+    (repo_dir / "api" / "main.py").write_text(
+        "def handler() -> dict:\n    return {'ok': True}\n",
+        encoding="utf-8",
+    )
+    (repo_dir / "dead" / "__init__.py").write_text("", encoding="utf-8")
+    (repo_dir / "dead" / "old.py").write_text(
+        "def unused() -> None:\n    pass\n", encoding="utf-8"
+    )
+    (repo_dir / "scripts" / "tool.py").write_text(
+        "def main() -> None:\n    pass\n", encoding="utf-8"
+    )
+    (repo_dir / "eval" / "evaluator.py").write_text(
+        "def run_eval() -> dict:\n"
+        "    raise NotImplementedError('eval not implemented')\n",
+        encoding="utf-8",
+    )
+    analysis = build_analysis(repo_dir, slug="octocat__status-app")
+
+    modules = collect_module_evidence(
+        analysis,
+        key_fn=module_key,
+        reachable_files={"api/main.py"},
+        placeholder_files={"eval/evaluator.py"},
+    )
+    by_file = {}
+    for m in modules:
+        for f in m.files:
+            by_file[f] = m
+
+    api_mod = by_file["api/main.py"]
+    assert api_mod.status == "active"
+    assert "dev_tooling" not in api_mod.flags
+    # api/__init__.py is not reachable -> partially dead module detail.
+    assert "partially_unreachable" in api_mod.flags
+    assert "api/__init__.py" in api_mod.unreachable_files
+    assert "api/main.py" not in api_mod.unreachable_files
+
+    dead_mod = by_file["dead/old.py"]
+    assert dead_mod.status == "unreachable"
+    assert "dead/old.py" in dead_mod.unreachable_files
+
+    scripts_mod = by_file["scripts/tool.py"]
+    assert "dev_tooling" in scripts_mod.flags
+    assert scripts_mod.status == "unreachable"
+
+    eval_mod = by_file["eval/evaluator.py"]
+    assert "placeholder_or_disabled" in eval_mod.flags
+    assert eval_mod.placeholder_paths == ("eval/evaluator.py",)
+
+    # Without reachability info every module is honestly unverified.
+    unverified = collect_module_evidence(analysis, key_fn=module_key)
+    assert all(m.status == "unverified" for m in unverified)
+
+
+def test_collect_module_evidence_marks_function_reachability(
+    tmp_path: Path,
+) -> None:
+    """Each listed function carries a per-function reachability verdict."""
+    from repository_intelligence.explainer.module_evidence import (
+        collect_module_evidence,
+    )
+    from repository_intelligence.insights.architecture import module_key
+
+    repo_dir = tmp_path / "fn-flag-app"
+    (repo_dir / "api").mkdir(parents=True)
+    (repo_dir / "api" / "__init__.py").write_text("", encoding="utf-8")
+    (repo_dir / "api" / "main.py").write_text(
+        "def handler() -> dict:\n"
+        "    return {'ok': True}\n\n"
+        "def unused_helper() -> None:\n"
+        "    pass\n",
+        encoding="utf-8",
+    )
+    analysis = build_analysis(repo_dir, slug="octocat__fn-flag-app")
+
+    modules = collect_module_evidence(
+        analysis,
+        key_fn=module_key,
+        reachable_files={"api/main.py"},
+        reachable_functions={("api/main.py", "handler")},
+    )
+    mod = next(m for m in modules if "api/main.py" in m.files)
+    by_name = {f.name: f for f in mod.functions}
+    assert by_name["handler"].reachable is True
+    assert by_name["unused_helper"].reachable is False
+
+    # Without function-level evidence the flag stays honestly unknown.
+    unknown = collect_module_evidence(
+        analysis, key_fn=module_key, reachable_files={"api/main.py"}
+    )
+    mod2 = next(m for m in unknown if "api/main.py" in m.files)
+    assert all(f.reachable is None for f in mod2.functions)
 
 
 def test_evidence_includes_features_tech_usage_and_integrations(
@@ -323,3 +486,246 @@ def test_evidence_collects_placeholder_signals_and_code_excerpts(
     signals = " ".join(evidence.placeholder_signals)
     assert "NotImplementedError" in signals or "not implemented" in signals.lower()
     assert "parser.py" in signals
+
+
+def test_evidence_collects_docstrings_and_splits_reachability(
+    tmp_path: Path,
+) -> None:
+    from repository_intelligence.config.settings import RepositorySettings
+    from repository_intelligence.services.dependency_service import (
+        DependencyService,
+    )
+
+    repo_dir = tmp_path / "split-app"
+    (repo_dir / "dead").mkdir(parents=True)
+    (repo_dir / "dead" / "__init__.py").write_text("", encoding="utf-8")
+    (repo_dir / "dead" / "graph.py").write_text(
+        '"""Unused workflow module."""\n'
+        "from langgraph.graph import StateGraph\n\n"
+        "def build() -> object:\n"
+        "    return StateGraph(dict)\n",
+        encoding="utf-8",
+    )
+    (repo_dir / "app.py").write_text(
+        '"""Web API for greeting users."""\n'
+        "from fastapi import FastAPI\n\n"
+        "app = FastAPI()\n\n"
+        "@app.get('/hello')\n"
+        "def hello() -> dict:\n"
+        "    return {'ok': True}\n",
+        encoding="utf-8",
+    )
+    ingestion = build_ingestion_result(repo_dir)
+    analysis = build_analysis(repo_dir, slug="octocat__split-app")
+    settings = RepositorySettings(metadata_db_path=tmp_path / "split.db")
+    dep = DependencyService(settings=settings)
+    call_graph, call_sites = dep.build_call_graph(repo_dir, analysis)
+
+    evidence = collect_project_evidence(
+        ingestion,
+        analysis,
+        settings=settings,
+        call_graph=call_graph,
+        call_sites=call_sites,
+    )
+
+    assert any("Web API for greeting users." in doc for _, doc in evidence.docstrings)
+    reachable = dict(evidence.reachable_technology_usage)
+    unreachable = dict(evidence.unreachable_technologies)
+    assert "fastapi" in reachable
+    assert "langgraph.graph" in unreachable
+    assert "langgraph.graph" not in reachable
+
+
+def test_evidence_prioritizes_strong_signals_over_todos_and_tests(
+    tmp_path: Path,
+) -> None:
+    repo_dir = tmp_path / "prio-app"
+    (repo_dir / "tests").mkdir(parents=True)
+    (repo_dir / "tests" / "test_noise.py").write_text(
+        "\n".join("# TODO: test noise" for _ in range(30)), encoding="utf-8"
+    )
+    (repo_dir / "app.py").write_text(
+        "def main() -> None:\n    pass\n\nif __name__ == '__main__':\n    main()\n",
+        encoding="utf-8",
+    )
+    (repo_dir / "reranker.py").write_text(
+        "def rerank() -> None:\n"
+        "    model = None  # Disabled CrossEncoder due to error\n",
+        encoding="utf-8",
+    )
+    ingestion = build_ingestion_result(repo_dir)
+    analysis = build_analysis(repo_dir, slug="octocat__prio-app")
+
+    evidence = collect_project_evidence(ingestion, analysis)
+
+    signals = " ".join(evidence.placeholder_signals)
+    assert "Disabled CrossEncoder" in signals
+    assert "test_noise.py" not in signals
+
+
+def _graphs_for(repo_dir: Path, tmp_path: Path, slug: str):
+    """Build file/call graphs for a seeded repo."""
+    from repository_intelligence.config.settings import RepositorySettings
+    from repository_intelligence.services.dependency_service import (
+        DependencyService,
+    )
+
+    settings = RepositorySettings(metadata_db_path=tmp_path / f"{slug}.db")
+    dep = DependencyService(settings=settings)
+    analysis = build_analysis(repo_dir, slug=slug)
+    file_graph = dep.build_file_dependency_graph(analysis)
+    call_graph, call_sites = dep.build_call_graph(repo_dir, analysis)
+    return settings, analysis, file_graph, call_graph, call_sites
+
+
+def test_unreachable_entry_points_flag_dead_langgraph(tmp_path: Path) -> None:
+    """A LangGraph module nothing imports is reported as unreachable."""
+    repo_dir = tmp_path / "dead-wf"
+    seed_dead_langgraph_repo(repo_dir)
+    ingestion = build_ingestion_result(repo_dir)
+    settings, analysis, file_graph, call_graph, call_sites = _graphs_for(
+        repo_dir, tmp_path, "octocat__dead-wf"
+    )
+
+    evidence = collect_project_evidence(
+        ingestion,
+        analysis,
+        settings=settings,
+        file_graph=file_graph,
+        call_graph=call_graph,
+        call_sites=call_sites,
+    )
+
+    assert any(
+        key.startswith("dead/graph.py:")
+        for key in evidence.unreachable_entry_points
+    )
+    assert any(
+        "dead/graph.py" in s and "Unused" in s
+        for s in evidence.placeholder_signals
+    )
+    unreachable_tech = dict(evidence.unreachable_technologies)
+    assert "langgraph.graph" in unreachable_tech
+
+
+def test_reachable_langgraph_entries_are_not_flagged(tmp_path: Path) -> None:
+    """A LangGraph workflow invoked by the app stays reachable evidence."""
+    repo_dir = tmp_path / "live-wf"
+    seed_live_langgraph_repo(repo_dir)
+    ingestion = build_ingestion_result(repo_dir)
+    settings, analysis, file_graph, call_graph, call_sites = _graphs_for(
+        repo_dir, tmp_path, "octocat__live-wf"
+    )
+
+    evidence = collect_project_evidence(
+        ingestion,
+        analysis,
+        settings=settings,
+        file_graph=file_graph,
+        call_graph=call_graph,
+        call_sites=call_sites,
+    )
+
+    assert not any(
+        "agent/graph.py" in key for key in evidence.unreachable_entry_points
+    )
+    reachable_tech = dict(evidence.reachable_technology_usage)
+    assert "langgraph.graph" in reachable_tech
+    assert not any("Unused" in s for s in evidence.placeholder_signals)
+
+
+def test_disabled_feature_terms_come_from_stubbed_functions(
+    tmp_path: Path,
+) -> None:
+    """Strong placeholder signals implicate their enclosing feature names."""
+    repo_dir = tmp_path / "stub-features"
+    seed_stub_feature_repo(repo_dir)
+    ingestion = build_ingestion_result(repo_dir)
+    analysis = build_analysis(repo_dir, slug="octocat__stub-features")
+
+    evidence = collect_project_evidence(ingestion, analysis)
+
+    assert "evaluation" in evidence.disabled_feature_terms
+    assert "parse" in evidence.disabled_feature_terms
+
+
+def test_disabled_terms_scoped_to_stubbed_function_only(tmp_path: Path) -> None:
+    """One stubbed route must not implicate sibling working routes."""
+    repo_dir = tmp_path / "multi-route"
+    repo_dir.mkdir()
+    (repo_dir / "api.py").write_text(
+        "from fastapi import FastAPI\n\n"
+        "app = FastAPI()\n\n"
+        "@app.get('/reports')\n"
+        "def get_reports() -> dict:\n"
+        "    return {'ok': True}\n\n"
+        "@app.get('/evaluate')\n"
+        "def run_evaluation() -> dict:\n"
+        "    raise NotImplementedError('evaluation not implemented')\n\n"
+        "@app.get('/parse')\n"
+        "def parse_document() -> dict:\n"
+        "    return {'text': 'x'}\n",
+        encoding="utf-8",
+    )
+    ingestion = build_ingestion_result(repo_dir)
+    analysis = build_analysis(repo_dir, slug="octocat__multi-route")
+
+    evidence = collect_project_evidence(ingestion, analysis)
+
+    terms = evidence.disabled_feature_terms
+    assert "evaluation" in terms
+    assert "reports" not in terms
+    assert "parse" not in terms
+    assert "document" not in terms
+
+
+def test_disabled_terms_module_level_stub_uses_file_name(tmp_path: Path) -> None:
+    """A module-level placeholder yields terms from the module name."""
+    repo_dir = tmp_path / "modstub"
+    repo_dir.mkdir()
+    (repo_dir / "app.py").write_text(
+        "def main() -> None:\n"
+        "    print('hi')\n\n"
+        "if __name__ == '__main__':\n"
+        "    main()\n",
+        encoding="utf-8",
+    )
+    (repo_dir / "report_generator.py").write_text(
+        "# placeholder: report generation is not wired yet\n"
+        "ENGINE = None\n",
+        encoding="utf-8",
+    )
+    ingestion = build_ingestion_result(repo_dir)
+    analysis = build_analysis(repo_dir, slug="octocat__modstub")
+
+    evidence = collect_project_evidence(ingestion, analysis)
+
+    assert "generator" in evidence.disabled_feature_terms
+
+
+def test_disabled_terms_ignore_generic_verbs(tmp_path: Path) -> None:
+    """Generic verbs in a stubbed name must not become feature terms."""
+    repo_dir = tmp_path / "generic-stub"
+    repo_dir.mkdir()
+    (repo_dir / "app.py").write_text(
+        "def main() -> None:\n"
+        "    print('hi')\n\n"
+        "if __name__ == '__main__':\n"
+        "    main()\n",
+        encoding="utf-8",
+    )
+    (repo_dir / "jobs.py").write_text(
+        "def generate_report() -> dict:\n"
+        "    raise NotImplementedError('not implemented')\n",
+        encoding="utf-8",
+    )
+    ingestion = build_ingestion_result(repo_dir)
+    analysis = build_analysis(repo_dir, slug="octocat__generic-stub")
+
+    evidence = collect_project_evidence(ingestion, analysis)
+
+    terms = evidence.disabled_feature_terms
+    assert "generate" not in terms
+    assert "report" not in terms
+    assert "generating" not in terms

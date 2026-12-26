@@ -2,13 +2,19 @@
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
+from repository_intelligence.analysis.user_features import FeatureEvidence
 from repository_intelligence.config.settings import RepositorySettings
 from repository_intelligence.core.exceptions import AgentConfigurationError
 from repository_intelligence.explainer import ProjectEvidence
+from repository_intelligence.ingestion.file_collector import FileCollector
 from repository_intelligence.services.project_explainer_service import (
     ProjectExplainerService,
+)
+from repository_intelligence.storage.analysis_cache import (
+    compute_analysis_fingerprint,
 )
 from repository_intelligence.storage.explanation_store import (
     SQLiteExplanationStore,
@@ -21,6 +27,14 @@ from tests.unit.explainer.conftest import (
 )
 
 _MARKDOWN = "## A. Project Overview\nA demo app.\n"
+
+_GUIDE_MD = (
+    "## What is this project?\nA demo app.\n\n"
+    "## Who uses it and what can they do?\nDevelopers use it.\n\n"
+    "## How does it work?\nIt processes requests.\n\n"
+    "## Technologies and why they are used\nPython and SQLite.\n\n"
+    "## Limitations and unfinished parts\nNone detected.\n"
+)
 
 
 class _FakeExplainer:
@@ -72,6 +86,46 @@ def test_generates_and_caches_explanation(tmp_path: Path) -> None:
     assert explainer.evidence_seen[0].repository_slug == "octocat__sample-app"
 
 
+def test_feature_cache_uses_versioned_evidence_response(tmp_path: Path) -> None:
+    ingestion, analysis = _fixtures(tmp_path)
+    feature = FeatureEvidence(feature_id="route-status", title_hint="Status")
+
+    class FeatureExplainer:
+        calls = 0
+
+        def explain_user_features(self, features) -> str:
+            self.calls += 1
+            return json.dumps(
+                [{"feature_id": item.feature_id, "summary": None} for item in features]
+            )
+
+    explainer = FeatureExplainer()
+    store = SQLiteExplanationStore(tmp_path / "expl.db")
+    settings = RepositorySettings(metadata_db_path=tmp_path / "meta.db")
+    service = ProjectExplainerService(
+        settings=settings,
+        explainer=explainer,
+        explanation_store=store,
+    )
+    files = FileCollector(settings).collect(ingestion.local_path)
+    old_key = compute_analysis_fingerprint(ingestion.local_path, files)
+    store.save(ingestion.repository.slug, old_key, "legacy markdown", kind="features")
+
+    first = service.explain_user_features(
+        ingestion, analysis, features=(feature,)
+    )
+    second = service.explain_user_features(
+        ingestion, analysis, features=(feature,)
+    )
+
+    assert json.loads(first.markdown) == [
+        {"feature_id": "route-status", "summary": None}
+    ]
+    assert not first.from_cache
+    assert second.from_cache
+    assert explainer.calls == 1
+
+
 def test_force_refresh_regenerates(tmp_path: Path) -> None:
     ingestion, analysis = _fixtures(tmp_path)
     explainer = _FakeExplainer()
@@ -120,7 +174,7 @@ def test_onboarding_cached_separately_from_overview(tmp_path: Path) -> None:
 
 def test_project_guide_cached_separately_from_other_kinds(tmp_path: Path) -> None:
     ingestion, analysis = _fixtures(tmp_path)
-    explainer = _FakeExplainer()
+    explainer = _FakeExplainer(content=_GUIDE_MD)
     service = _service(tmp_path, explainer)
 
     guide = service.explain_guide(ingestion, analysis)
@@ -232,7 +286,11 @@ def test_guide_marks_unverified_technologies_and_adds_details(
     call_graph, call_sites = dep.build_call_graph(repo_dir, analysis)
 
     explainer = _FakeExplainer(
-        "## What is this project?\nIt uses LangGraph for agents.\n"
+        "## What is this project?\nIt uses LangGraph for agents.\n\n"
+        "## Who uses it and what can they do?\nDevelopers.\n\n"
+        "## How does it work?\nIt processes requests.\n\n"
+        "## Technologies and why they are used\nPython.\n\n"
+        "## Limitations and unfinished parts\nNone detected.\n"
     )
     service = _service(tmp_path, explainer)
 
@@ -247,3 +305,127 @@ def test_guide_marks_unverified_technologies_and_adds_details(
     assert "*(unverified)*" in result.markdown
     assert result.details_markdown
     assert "app.py" in result.details_markdown
+
+
+def test_stale_legacy_seven_section_guide_cache_is_bypassed(
+    tmp_path: Path,
+) -> None:
+    """A pre-versioned 7-section row keyed by raw repo fingerprint is ignored."""
+    from repository_intelligence.ingestion.file_collector import FileCollector
+    from repository_intelligence.storage.analysis_cache import (
+        compute_analysis_fingerprint,
+    )
+
+    ingestion, analysis = _fixtures(tmp_path)
+    store = SQLiteExplanationStore(tmp_path / "expl.db")
+    settings = RepositorySettings(metadata_db_path=tmp_path / "meta.db")
+    root = Path(ingestion.local_path).resolve()
+    raw_fp = compute_analysis_fingerprint(root, FileCollector(settings).collect(root))
+
+    legacy_md = (
+        "## 1. What This Project Does\nOld.\n"
+        "## 2. Main Features\nOld.\n"
+        "## 3. Technology Stack\nOld.\n"
+        "## 4. Important Folders & Files\nOld.\n"
+        "## 5. How It Works\nOld.\n"
+        "## 6. Where To Start Reading\nOld.\n"
+        "## 7. Recommended Reading Order\nOld.\n"
+    )
+    store.save(ingestion.repository.slug, raw_fp, legacy_md, kind="guide")
+
+    fresh_md = (
+        "## What is this project?\nFresh.\n"
+        "## Who uses it and what can they do?\nFresh.\n"
+        "## How does it work?\nFresh.\n"
+        "## Technologies and why they are used\nFresh.\n"
+        "## Limitations and unfinished parts\nFresh.\n"
+    )
+    explainer = _FakeExplainer(content=fresh_md)
+    service = ProjectExplainerService(
+        settings=settings, explainer=explainer, explanation_store=store
+    )
+
+    result = service.explain_guide(ingestion, analysis)
+
+    assert result.ok
+    assert not result.from_cache
+    assert result.generation_id and not result.generation_id.startswith("cache-")
+    assert explainer.calls == 1
+    assert "What is this project?" in result.markdown
+    assert "Where To Start Reading" not in result.markdown
+
+
+def test_guide_without_sections_fails_honestly_and_is_not_cached(
+    tmp_path: Path,
+) -> None:
+    ingestion, analysis = _fixtures(tmp_path)
+    explainer = _FakeExplainer(content="Just a plain fallback sentence.")
+    service = _service(tmp_path, explainer)
+
+    result = service.explain_guide(ingestion, analysis)
+
+    assert not result.ok
+    assert "incomplete" in result.error.lower()
+    assert result.generation_id
+
+    explainer._content = _GUIDE_MD
+    retry = service.explain_guide(ingestion, analysis)
+    assert retry.ok and not retry.from_cache
+    assert explainer.calls == 2
+
+
+def test_guide_with_placeholder_section_body_is_rejected(
+    tmp_path: Path,
+) -> None:
+    """All five headings but a stub body still fails validation."""
+    ingestion, analysis = _fixtures(tmp_path)
+    stub_md = (
+        "## What is this project?\nA demo app.\n\n"
+        "## Who uses it and what can they do?\nDevelopers.\n\n"
+        "## How does it work?\nTBD\n\n"
+        "## Technologies and why they are used\nPython.\n\n"
+        "## Limitations and unfinished parts\nNone detected.\n"
+    )
+    explainer = _FakeExplainer(content=stub_md)
+    service = _service(tmp_path, explainer)
+
+    result = service.explain_guide(ingestion, analysis)
+
+    assert not result.ok
+    assert "How does it work?" in result.error
+
+
+def test_invalid_cached_guide_is_not_served(tmp_path: Path) -> None:
+    """A cached row that fails the five-section contract is bypassed."""
+    from repository_intelligence.ingestion.file_collector import FileCollector
+    from repository_intelligence.services.project_explainer_service import (
+        _guide_cache_fingerprint,
+    )
+    from repository_intelligence.storage.analysis_cache import (
+        compute_analysis_fingerprint,
+    )
+
+    ingestion, analysis = _fixtures(tmp_path)
+    store = SQLiteExplanationStore(tmp_path / "expl.db")
+    settings = RepositorySettings(metadata_db_path=tmp_path / "meta.db")
+    root = Path(ingestion.local_path).resolve()
+    fingerprint = compute_analysis_fingerprint(
+        root, FileCollector(settings).collect(root)
+    )
+    store.save(
+        ingestion.repository.slug,
+        _guide_cache_fingerprint(fingerprint),
+        "## Only one section\nstub\n",
+        kind="guide",
+    )
+
+    explainer = _FakeExplainer(content=_GUIDE_MD)
+    service = ProjectExplainerService(
+        settings=settings, explainer=explainer, explanation_store=store
+    )
+
+    result = service.explain_guide(ingestion, analysis)
+
+    assert result.ok
+    assert not result.from_cache
+    assert explainer.calls == 1
