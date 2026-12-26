@@ -228,3 +228,98 @@ def test_collect_module_evidence_groups_files_and_functions(tmp_path: Path) -> N
     assert core is not None
     assert any("process" in f.name for f in core.functions)
     assert core.files
+
+
+def test_evidence_includes_features_tech_usage_and_integrations(
+    tmp_path: Path,
+) -> None:
+    """Guide evidence gains features, per-module usage, and call sites."""
+    from repository_intelligence.config.settings import RepositorySettings
+    from repository_intelligence.services.dependency_service import (
+        DependencyService,
+    )
+
+    repo_dir = tmp_path / "guide-app"
+    repo_dir.mkdir()
+    (repo_dir / "worker.py").write_text(
+        "import sqlite3\n"
+        "import requests\n\n"
+        "def fetch_and_store(url: str) -> str:\n"
+        "    body = requests.get(url, timeout=5).text\n"
+        "    conn = sqlite3.connect('app.db')\n"
+        "    conn.execute('INSERT INTO t VALUES (?)', (body,))\n"
+        "    return body\n\n"
+        "if __name__ == '__main__':\n"
+        "    fetch_and_store('https://example.com')\n",
+        encoding="utf-8",
+    )
+    ingestion = build_ingestion_result(repo_dir)
+    analysis = build_analysis(repo_dir, slug="octocat__guide-app")
+    settings = RepositorySettings(metadata_db_path=tmp_path / "guide.db")
+    dep_service = DependencyService(settings=settings)
+    call_graph, call_sites = dep_service.build_call_graph(repo_dir, analysis)
+
+    evidence = collect_project_evidence(
+        ingestion,
+        analysis,
+        settings=settings,
+        call_graph=call_graph,
+        call_sites=call_sites,
+    )
+
+    assert evidence.user_features, "expected at least one user-facing feature"
+    feature = evidence.user_features[0]
+    assert feature.files
+    assert feature.steps
+
+    usage = dict(evidence.technology_usage)
+    assert "requests" in usage
+    assert "worker.py" in usage["requests"]
+
+    integrations = " ".join(evidence.integration_calls)
+    assert "storage:" in integrations and "sqlite3" in integrations
+    assert "external:" in integrations and "requests" in integrations
+
+
+def test_evidence_without_call_sites_leaves_feature_fields_empty(
+    tmp_path: Path,
+) -> None:
+    repo_dir = tmp_path / "plain-app"
+    seed_repo(repo_dir)
+    ingestion = build_ingestion_result(repo_dir)
+    analysis = build_analysis(repo_dir)
+
+    evidence = collect_project_evidence(ingestion, analysis)
+
+    assert evidence.user_features == ()
+    assert evidence.integration_calls == ()
+
+
+def test_evidence_collects_placeholder_signals_and_code_excerpts(
+    tmp_path: Path,
+) -> None:
+    repo_dir = tmp_path / "stub-app"
+    repo_dir.mkdir()
+    (repo_dir / "main.py").write_text(
+        "def main() -> None:\n"
+        "    print('hi')\n\n"
+        "if __name__ == '__main__':\n"
+        "    main()\n",
+        encoding="utf-8",
+    )
+    (repo_dir / "parser.py").write_text(
+        "def parse_pdf(path: str) -> str:\n"
+        "    # Placeholder: real parsing not implemented yet\n"
+        "    raise NotImplementedError('PDF parsing is not implemented')\n",
+        encoding="utf-8",
+    )
+    ingestion = build_ingestion_result(repo_dir)
+    analysis = build_analysis(repo_dir, slug="octocat__stub-app")
+
+    evidence = collect_project_evidence(ingestion, analysis)
+
+    assert evidence.code_excerpts, "expected code excerpts for entry files"
+    assert any("main.py" in label for label, _ in evidence.code_excerpts)
+    signals = " ".join(evidence.placeholder_signals)
+    assert "NotImplementedError" in signals or "not implemented" in signals.lower()
+    assert "parser.py" in signals

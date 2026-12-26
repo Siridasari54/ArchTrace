@@ -207,6 +207,7 @@ class ArchNode:
     line_number: int = 0
     module: str = ""
     confidence: str = "traced"  # confirmed | traced | inferred
+    signature: str = ""
 
 
 @dataclass(frozen=True, slots=True)
@@ -431,6 +432,10 @@ def _build_flow(
             label = f"{PurePosixPath(file_path).name} (top-level)"
         else:
             label = qualified or str(data.get("name", nid))
+        parameters = data.get("parameters") or ()
+        params = ", ".join(str(p) for p in parameters)
+        func_name = str(data.get("name", nid))
+        signature = f"{func_name}({params})"
         nodes.append(
             ArchNode(
                 node_id=nid,
@@ -444,6 +449,7 @@ def _build_flow(
                 line_number=int(data.get("start_line", 1)),
                 module=module,
                 confidence="traced",
+                signature=signature,
             )
         )
 

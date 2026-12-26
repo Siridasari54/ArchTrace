@@ -199,3 +199,51 @@ def test_generic_llm_failure_is_returned_not_raised(tmp_path: Path) -> None:
     explainer._error = None
     retry = service.explain_project(ingestion, analysis)
     assert retry.ok and not retry.from_cache
+
+
+def test_guide_marks_unverified_technologies_and_adds_details(
+    tmp_path: Path,
+) -> None:
+    """A technology claim with no reachable-code evidence is marked."""
+    repo_dir = tmp_path / "dead-graph-app"
+    (repo_dir / "dead").mkdir(parents=True)
+    (repo_dir / "dead" / "__init__.py").write_text("", encoding="utf-8")
+    (repo_dir / "dead" / "agent.py").write_text(
+        "from langgraph.graph import StateGraph\n\n"
+        "def build() -> object:\n"
+        "    return StateGraph(dict)\n",
+        encoding="utf-8",
+    )
+    (repo_dir / "app.py").write_text(
+        "def main() -> None:\n    print('hi')\n\n"
+        "if __name__ == '__main__':\n    main()\n",
+        encoding="utf-8",
+    )
+    ingestion = build_ingestion_result(repo_dir)
+    analysis = build_analysis(repo_dir, slug="octocat__dead-graph-svc")
+
+    from repository_intelligence.config.settings import RepositorySettings
+    from repository_intelligence.services.dependency_service import (
+        DependencyService,
+    )
+
+    settings = RepositorySettings(metadata_db_path=tmp_path / "dep.db")
+    dep = DependencyService(settings=settings)
+    call_graph, call_sites = dep.build_call_graph(repo_dir, analysis)
+
+    explainer = _FakeExplainer(
+        "## What is this project?\nIt uses LangGraph for agents.\n"
+    )
+    service = _service(tmp_path, explainer)
+
+    result = service.explain_guide(
+        ingestion,
+        analysis,
+        call_graph=call_graph,
+        call_sites=call_sites,
+        force_refresh=True,
+    )
+
+    assert "*(unverified)*" in result.markdown
+    assert result.details_markdown
+    assert "app.py" in result.details_markdown

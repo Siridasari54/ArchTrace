@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import sys
 from collections import Counter
 from pathlib import Path, PurePosixPath
@@ -17,6 +18,10 @@ from repository_intelligence.analysis.app_architecture import (
 from repository_intelligence.analysis.entry_points import (
     EntryPointReport,
     detect_entry_points,
+)
+from repository_intelligence.analysis.user_features import (
+    FeatureEvidence,
+    discover_user_features,
 )
 from repository_intelligence.analysis.walkthrough import (
     build_entry_point_walkthroughs,
@@ -56,7 +61,7 @@ _DEP_FILE_CANDIDATES = (
     "environment.yml",
     "package.json",
 )
-_MAX_DEP_FILES = 10
+_MAX_DEP_FILES = 6
 _MAX_DEP_SEARCH_DEPTH = 3
 _ENTRY_POINT_NAMES = {
     "main.py",
@@ -67,14 +72,33 @@ _ENTRY_POINT_NAMES = {
     "wsgi.py",
     "asgi.py",
 }
-_MAX_TOP_IMPORTS = 15
+_MAX_TOP_IMPORTS = 12
 _MAX_IMPORTANT_FILES = 5
-_MAX_ENTRY_POINTS = 20
-_MAX_KEY_FUNCTIONS = 12
-_MAX_KEY_CLASSES = 10
-_MAX_FLOW_STRINGS = 12
-_MAX_MODULE_EDGES = 15
-_SNIPPET_CHARS = 1500
+_MAX_ENTRY_POINTS = 10
+_MAX_KEY_FUNCTIONS = 8
+_MAX_KEY_CLASSES = 8
+_MAX_FLOW_STRINGS = 8
+_MAX_MODULE_EDGES = 10
+_MAX_TECH_MODULES = 10
+_MAX_TECH_FILES = 4
+_MAX_INTEGRATION_CALLS = 15
+_MAX_SCAN_FILES = 80
+_MAX_PLACEHOLDER_SIGNALS = 15
+_MAX_HEAD_EXCERPTS = 3
+_MAX_SIGNAL_EXCERPTS = 2
+_EXCERPT_HEAD_LINES = 40
+_EXCERPT_CHARS = 800
+_SIGNAL_WINDOW = 12
+_SNIPPET_CHARS = 900
+
+# Lines that suggest unfinished, disabled, or placeholder behavior. These
+# are *signals* for the LLM to weigh — not proof by themselves.
+_PLACEHOLDER_RE = re.compile(
+    r"NotImplementedError|placeholder|not implemented|TODO|FIXME|XXX|HACK|"
+    r"#\s*disabled|DISABLED|disabled due to|is disabled|if False:|"
+    r"pragma:\s*no cover",
+    re.IGNORECASE,
+)
 
 
 def collect_project_evidence(
@@ -84,6 +108,8 @@ def collect_project_evidence(
     settings: RepositorySettings | None = None,
     file_graph: nx.DiGraph | None = None,
     call_graph: nx.DiGraph | None = None,
+    call_sites: tuple[FunctionCallSite, ...] | list[FunctionCallSite] = (),
+    entry_report: EntryPointReport | None = None,
 ) -> ProjectEvidence:
     """Collect verifiable repository facts for LLM-backed project explanation."""
     cfg = settings or RepositorySettings()
@@ -111,7 +137,7 @@ def collect_project_evidence(
             }
         )[:5]
     )
-    detected = detect_entry_points(repo_result, settings=cfg)
+    detected = entry_report or detect_entry_points(repo_result, settings=cfg)
     entry_point_lines = tuple(
         f"{e.file_path}:{e.line_number} [{e.kind}/{e.confidence}] "
         f"{e.name} — {e.detail}"
@@ -119,6 +145,27 @@ def collect_project_evidence(
     )
     important = _find_important_files(analysis, file_graph=file_graph)
     important_paths = {item.file_path for item in important}
+    notable_imports = _find_notable_imports(analysis)
+
+    user_features: tuple[FeatureEvidence, ...] = ()
+    integration_calls: tuple[str, ...] = ()
+    if call_sites and call_graph is not None and call_graph.number_of_nodes():
+        user_features = discover_user_features(
+            repo_result,
+            analysis,
+            call_graph=call_graph,
+            call_sites=call_sites,
+            entry_report=detected,
+        )
+        integration_calls = _find_integration_calls(call_sites, analysis)
+
+    scan_files = _prioritize_scan_files(
+        repo_result, entry_points, important
+    )
+    placeholder_raw = _scan_placeholder_signals(reader, root, scan_files)
+    code_excerpts = _collect_code_excerpts(
+        reader, root, entry_points, important, placeholder_raw
+    )
 
     return ProjectEvidence(
         repository_slug=repo_result.repository.slug,
@@ -146,7 +193,14 @@ def collect_project_evidence(
         key_classes=_find_key_classes(analysis),
         execution_flows=_find_execution_flows(detected, call_graph),
         module_connections=_find_module_connections(file_graph),
-        notable_imports=_find_notable_imports(analysis),
+        notable_imports=notable_imports,
+        user_features=user_features,
+        technology_usage=_find_technology_usage(analysis, notable_imports),
+        integration_calls=integration_calls,
+        code_excerpts=code_excerpts,
+        placeholder_signals=tuple(
+            f"{path}:{line} — {text}" for path, line, text in placeholder_raw
+        ),
     )
 
 
@@ -357,28 +411,89 @@ def _find_module_connections(
     )
 
 
-def _find_notable_imports(
-    analysis: RepositoryAnalysisResult,
-) -> tuple[tuple[str, int], ...]:
-    """Return third-party imports (frameworks, SDKs, databases) by frequency."""
-    # Internal roots: every directory segment plus every module/file stem, so
-    # sibling imports inside a package (e.g. `from agents.x import ...` under
-    # `orchestrator/agents/`) are not mistaken for third-party libraries.
+def _internal_roots(analysis: RepositoryAnalysisResult) -> set[str]:
+    """Every directory segment and module/file stem that counts as internal."""
     internal: set[str] = {"__init__"}
     for parsed in analysis.files:
         parts = PurePosixPath(parsed.file_path).parts
         internal.update(parts[:-1])
         internal.add(PurePosixPath(parsed.file_path).stem)
-    counts: Counter[str] = Counter()
+    return internal
+
+
+def _third_party_modules(
+    analysis: RepositoryAnalysisResult,
+) -> dict[str, Counter[str]]:
+    """Map each third-party import module to the repo files importing it."""
+    internal = _internal_roots(analysis)
+    usage: dict[str, Counter[str]] = {}
     for parsed in analysis.files:
+        seen: set[str] = set()
         for imp in parsed.imports:
             if not imp.module:
                 continue
             root = imp.module.split(".", 1)[0]
             if root in sys.stdlib_module_names or root in internal:
                 continue
-            counts[imp.module] += 1
-    return tuple(counts.most_common(_MAX_TOP_IMPORTS))
+            if imp.module in seen:
+                continue
+            seen.add(imp.module)
+            usage.setdefault(imp.module, Counter())[parsed.file_path] += 1
+    return usage
+
+
+def _find_notable_imports(
+    analysis: RepositoryAnalysisResult,
+) -> tuple[tuple[str, int], ...]:
+    """Return third-party imports (frameworks, SDKs, databases) by frequency."""
+    file_counts: Counter[str] = Counter()
+    for module, files in _third_party_modules(analysis).items():
+        file_counts[module] = sum(files.values())
+    return tuple(file_counts.most_common(_MAX_TOP_IMPORTS))
+
+
+def _find_technology_usage(
+    analysis: RepositoryAnalysisResult,
+    notable_imports: tuple[tuple[str, int], ...],
+) -> tuple[tuple[str, tuple[str, ...]], ...]:
+    """Show which repo files actually import each notable third-party module."""
+    usage = _third_party_modules(analysis)
+    wanted = {module for module, _count in notable_imports[:_MAX_TECH_MODULES]}
+    rows: list[tuple[str, tuple[str, ...]]] = []
+    for module in sorted(wanted, key=lambda m: -sum(usage[m].values())):
+        files = tuple(sorted(usage[module])[:_MAX_TECH_FILES])
+        rows.append((module, files))
+    return tuple(rows)
+
+
+def _find_integration_calls(
+    call_sites: tuple[FunctionCallSite, ...] | list[FunctionCallSite],
+    analysis: RepositoryAnalysisResult,
+) -> tuple[str, ...]:
+    """Classify unresolved external/storage call sites across the repository."""
+    import_roots = build_import_roots(analysis)
+    internal_roots = collect_internal_roots(analysis)
+    calls: list[str] = []
+    seen: set[str] = set()
+    for site in call_sites:
+        if site.callee_id is not None:
+            continue
+        category, module_name = classify_unresolved_call(
+            site, import_roots=import_roots, internal_roots=internal_roots
+        )
+        if category is None:
+            continue
+        label = (
+            f"{category}: {module_name or site.callee_name} "
+            f"({site.caller_file}:{site.line_number})"
+        )
+        if label in seen:
+            continue
+        seen.add(label)
+        calls.append(label)
+        if len(calls) >= _MAX_INTEGRATION_CALLS:
+            break
+    return tuple(calls)
 
 
 _MAX_MODULES = 8
@@ -517,3 +632,108 @@ def collect_module_evidence(
             )
         )
     return tuple(modules)
+
+
+def _prioritize_scan_files(
+    repo_result: RepositoryIngestionResult,
+    entry_candidates: tuple[str, ...],
+    important: tuple[ImportantFile, ...],
+) -> list[str]:
+    """Order repo files so entry points and important files are scanned first."""
+    ordered: list[str] = []
+    seen: set[str] = set()
+    for path in (
+        *entry_candidates,
+        *(item.file_path for item in important),
+        *sorted(repo_result.file_paths),
+    ):
+        if path not in seen:
+            seen.add(path)
+            ordered.append(path)
+    return ordered[:_MAX_SCAN_FILES]
+
+
+def _scan_placeholder_signals(
+    reader: SafeFileReader,
+    root: Path,
+    file_paths: list[str],
+) -> list[tuple[str, int, str]]:
+    """Find lines suggesting disabled, placeholder, or unfinished code."""
+    signals: list[tuple[str, int, str]] = []
+    for rel_path in file_paths:
+        try:
+            data = reader.read_file(root, rel_path)
+        except Exception:  # noqa: BLE001 - unreadable files are skipped
+            continue
+        for line_no, line in enumerate(data.content.splitlines(), 1):
+            if _PLACEHOLDER_RE.search(line):
+                signals.append((rel_path, line_no, line.strip()[:60]))
+                if len(signals) >= _MAX_PLACEHOLDER_SIGNALS:
+                    return signals
+    return signals
+
+
+def _collect_code_excerpts(
+    reader: SafeFileReader,
+    root: Path,
+    entry_candidates: tuple[str, ...],
+    important: tuple[ImportantFile, ...],
+    signals: list[tuple[str, int, str]],
+) -> tuple[tuple[str, str], ...]:
+    """Collect bounded code excerpts: entry/important file heads plus
+    windows around placeholder signals so the LLM sees real code."""
+    excerpts: list[tuple[str, str]] = []
+    used: set[str] = set()
+
+    head_candidates = list(entry_candidates[:3]) + [
+        item.file_path for item in important
+    ]
+    for rel_path in dict.fromkeys(head_candidates):
+        if len(excerpts) >= _MAX_HEAD_EXCERPTS or rel_path in used:
+            continue
+        text = _read_excerpt(reader, root, rel_path, head_lines=_EXCERPT_HEAD_LINES)
+        if text:
+            excerpts.append((rel_path, text))
+            used.add(rel_path)
+
+    signal_files: dict[str, int] = {}
+    for path, line_no, _text in signals:
+        signal_files.setdefault(path, line_no)
+    for rel_path, line_no in list(signal_files.items())[:_MAX_SIGNAL_EXCERPTS]:
+        if rel_path in used:
+            continue
+        text = _read_excerpt(
+            reader,
+            root,
+            rel_path,
+            around_line=line_no,
+            window=_SIGNAL_WINDOW,
+        )
+        if text:
+            excerpts.append((f"{rel_path} (near line {line_no})", text))
+            used.add(rel_path)
+    return tuple(excerpts)
+
+
+def _read_excerpt(
+    reader: SafeFileReader,
+    root: Path,
+    rel_path: str,
+    *,
+    head_lines: int | None = None,
+    around_line: int | None = None,
+    window: int = _SIGNAL_WINDOW,
+) -> str:
+    """Read a bounded excerpt of a file: head lines or a line window."""
+    try:
+        data = reader.read_file(root, rel_path)
+    except Exception:  # noqa: BLE001 - skip unreadable files
+        return ""
+    lines = data.content.splitlines()
+    if around_line is not None:
+        start = max(0, around_line - window - 1)
+        end = min(len(lines), around_line + window)
+        excerpt = "\n".join(lines[start:end])
+    else:
+        excerpt = "\n".join(lines[: head_lines or _EXCERPT_HEAD_LINES])
+    return excerpt[:_EXCERPT_CHARS]
