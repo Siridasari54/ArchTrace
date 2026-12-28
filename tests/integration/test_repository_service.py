@@ -59,12 +59,31 @@ class TestRepositoryServiceIntegration:
         def fake_git_clone(
             cmd: list[str], **kwargs: object
         ) -> subprocess.CompletedProcess[str]:
-            assert cmd[:4] == ["git", "clone", "--depth", "20"]
-            assert cmd[4] == "--"
-            assert cmd[5] == "https://github.com/octocat/sample-project.git"
             assert kwargs.get("shell") is False
+            if "config" in cmd:
+                assert cmd[-3:] == ["config", "--get", "remote.origin.url"]
+                return subprocess.CompletedProcess(
+                    args=cmd,
+                    returncode=0,
+                    stdout="https://github.com/octocat/sample-project.git\n",
+                    stderr="",
+                )
+            assert cmd == [
+                "git",
+                "-c",
+                "protocol.file.allow=never",
+                "-c",
+                "core.hooksPath=/dev/null",
+                "clone",
+                "--no-recurse-submodules",
+                "--depth",
+                "20",
+                "--",
+                "https://github.com/octocat/sample-project.git",
+                cmd[-1],
+            ]
 
-            target_dir = Path(cmd[6])
+            target_dir = Path(cmd[-1])
             shutil.copytree(seed_repo, target_dir)
             return subprocess.CompletedProcess(
                 args=cmd,

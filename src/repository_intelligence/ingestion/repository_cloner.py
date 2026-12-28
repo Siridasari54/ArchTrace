@@ -140,6 +140,7 @@ class RepositoryCloner:
                 )
             if any(target_dir.iterdir()):
                 if reuse_existing:
+                    self._verify_existing_repo_origin(target_dir, repo_ref)
                     logger.info(
                         "Reusing existing local repository at %s",
                         target_dir,
@@ -156,7 +157,12 @@ class RepositoryCloner:
         base_dir.mkdir(parents=True, exist_ok=True)
         command = [
             git_executable,
+            "-c",
+            "protocol.file.allow=never",
+            "-c",
+            "core.hooksPath=/dev/null",
             "clone",
+            "--no-recurse-submodules",
             "--depth",
             str(max(1, self._settings.clone_depth)),
             "--",
@@ -215,6 +221,40 @@ class RepositoryCloner:
             )
 
         return target_dir
+
+    @staticmethod
+    def _verify_existing_repo_origin(target_dir: Path, repo_ref: RepositoryRef) -> None:
+        """If target_dir is a Git repository, ensure its origin matches repo_ref."""
+        if not (target_dir / ".git").exists():
+            return
+        git_executable = shutil.which("git")
+        if git_executable is None:
+            return
+        try:
+            completed = subprocess.run(
+                [git_executable, "-C", str(target_dir), "config", "--get", "remote.origin.url"],
+                capture_output=True,
+                text=True,
+                encoding="utf-8",
+                errors="replace",
+                shell=False,
+                check=False,
+                timeout=10,
+                env={**os.environ, "GIT_TERMINAL_PROMPT": "0"},
+            )
+        except (OSError, subprocess.SubprocessError):
+            return
+        if completed.returncode != 0:
+            return
+        existing = completed.stdout.strip().rstrip("/")
+        if not existing:
+            return
+        existing_norm = existing if existing.endswith(".git") else f"{existing}.git"
+        if existing_norm.lower() != repo_ref.normalized_url.lower():
+            raise RepositoryCloneError(
+                "Existing local clone remote URL does not match the requested "
+                f"repository ({_sanitize_text(existing)} != {repo_ref.normalized_url})."
+            )
 
     @staticmethod
     def _cleanup_partial_clone(target_dir: Path, existed_before: bool) -> None:

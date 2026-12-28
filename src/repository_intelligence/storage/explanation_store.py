@@ -42,27 +42,26 @@ class SQLiteExplanationStore:
         )
 
     def _initialize_schema(self) -> None:
-        """Create the table, migrating the pre-kind single-column schema."""
+        """Create the table, migrating the pre-kind single-column schema atomically."""
         with self._connect() as conn:
             has_kind = self._table_has_kind_column(conn)
             if has_kind is False:
-                conn.executescript(_LEGACY_SCHEMA_SQL)
-                conn.executescript(
-                    """
-                    ALTER TABLE project_explanations RENAME TO project_explanations_legacy;
-                    """
+                conn.execute(
+                    "ALTER TABLE project_explanations "
+                    "RENAME TO project_explanations_legacy"
                 )
-                conn.executescript(_SCHEMA_SQL)
-                conn.executescript(
+                conn.execute(_SCHEMA_SQL)
+                conn.execute(
                     """
-                    INSERT INTO project_explanations (slug, kind, fingerprint, markdown, generated_at)
+                    INSERT INTO project_explanations
+                        (slug, kind, fingerprint, markdown, generated_at)
                     SELECT slug, 'overview', fingerprint, markdown, generated_at
-                    FROM project_explanations_legacy;
-                    DROP TABLE project_explanations_legacy;
+                    FROM project_explanations_legacy
                     """
                 )
-            else:
-                conn.executescript(_SCHEMA_SQL)
+                conn.execute("DROP TABLE project_explanations_legacy")
+            elif has_kind is None:
+                conn.execute(_SCHEMA_SQL)
 
     @staticmethod
     def _table_has_kind_column(conn: sqlite3.Connection) -> bool | None:

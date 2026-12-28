@@ -122,7 +122,12 @@ class TestRepositoryCloning:
         called_args, called_kwargs = run_mock.call_args
         assert called_args[0] == [
             "git",
+            "-c",
+            "protocol.file.allow=never",
+            "-c",
+            "core.hooksPath=/dev/null",
             "clone",
+            "--no-recurse-submodules",
             "--depth",
             str(settings.clone_depth),
             "--",

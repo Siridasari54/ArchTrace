@@ -23,7 +23,10 @@ def sqlite_connection(
     if str(path) != ":memory:":
         path.parent.mkdir(parents=True, exist_ok=True)
     try:
-        with closing(sqlite3.connect(path)) as conn:
+        with closing(sqlite3.connect(path, timeout=5.0)) as conn:
+            conn.execute("PRAGMA busy_timeout = 5000")
+            if str(path) != ":memory:":
+                conn.execute("PRAGMA journal_mode = WAL")
             if row_factory:
                 conn.row_factory = sqlite3.Row
             if foreign_keys:
