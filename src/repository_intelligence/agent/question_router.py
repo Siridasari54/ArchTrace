@@ -107,6 +107,66 @@ _FOLLOWUP_RE = re.compile(
 )
 
 _SHORT_QUESTION_MAX = 90
+_DETAIL_RE = re.compile(
+    r"\b(which|where|why|how|specific|change|impact|implement|compare|"
+    r"depends?|imported by|callers?|callees?|bug|test|breaks?|broken|"
+    r"breaking|modif\w*|affect\w*|refactor\w*|regression|downstream|"
+    r"ripples?)\b",
+    re.IGNORECASE,
+)
+
+# Fine-grained presentation-type detectors (Part 1 #7).
+_UNUSED_RE = re.compile(
+    r"\b(unused|dead code|unreferenced|orphan(?:ed)?|inactive modules?|"
+    r"not used|never called)\b",
+    re.IGNORECASE,
+)
+_IMPACT_TYPE_RE = re.compile(
+    r"\b(change impact|impact\w*|breaks?|breaking|broken|affected|"
+    r"modif\w*|refactor\w*|regression|downstream|ripples?|"
+    r"what (?:would|will|could) happen if|what happens if)\b",
+    re.IGNORECASE,
+)
+_TECH_STACK_RE = re.compile(
+    r"\b(tech(?:nology)? stack|libraries|frameworks?|packages?|dependencies|"
+    r"what (?:languages?|frameworks?|libraries|stack) (?:is|are|does))\b",
+    re.IGNORECASE,
+)
+_TOOLS_RE = re.compile(
+    r"\b(what tools|which tools|tools (?:are )?used|available tools|"
+    r"list (?:the )?tools|tool[s]? in this (?:project|repo|codebase|app))\b",
+    re.IGNORECASE,
+)
+_ARCHITECTURE_RE = re.compile(
+    r"\b(architecture|architectural|system design|layers?|components?|"
+    r"how (?:is|are) (?:this|the) (?:project|repo|app) (?:built|organized|structured))\b",
+    re.IGNORECASE,
+)
+
+
+def detect_question_type(question: str, *, fallback_category: str = "general") -> str:
+    """Classify a question into a presentation type without extra LLM calls.
+
+    Returns one of: ``overview``, ``tech_stack``, ``tools``, ``symbol``,
+    ``architecture``, ``workflow``, ``impact``, ``unused_modules``,
+    ``documentation``, or ``general``.
+    """
+    lowered = question.strip().lower()
+    if not lowered:
+        return "general"
+    if _UNUSED_RE.search(lowered):
+        return "unused_modules"
+    if _IMPACT_TYPE_RE.search(lowered):
+        return "impact"
+    if _TOOLS_RE.search(lowered):
+        return "tools"
+    if _TECH_STACK_RE.search(lowered):
+        return "tech_stack"
+    if _ARCHITECTURE_RE.search(lowered):
+        return "architecture"
+    if fallback_category in {"overview", "workflow", "documentation", "symbol"}:
+        return fallback_category
+    return "general"
 
 
 @dataclass(frozen=True, slots=True)
@@ -118,6 +178,7 @@ class QuestionPlan:
     tools: frozenset[str] = field(default_factory=lambda: _ALL_TOOLS)
     symbol_hints: tuple[str, ...] = ()
     is_followup: bool = False
+    question_type: str = "general"
 
 
 def classify_question(
@@ -141,12 +202,19 @@ def classify_question(
         _SYMBOL_NAME_RE.search(text) or _SYMBOL_KEYWORD_RE.search(lowered)
     )
 
-    if _OVERVIEW_RE.search(lowered) and not has_symbol:
+    question_type = detect_question_type(text, fallback_category="overview")
+    if (
+        _OVERVIEW_RE.search(lowered)
+        and not has_symbol
+        and not _DETAIL_RE.search(lowered)
+        and question_type not in {"tools", "tech_stack", "unused_modules"}
+    ):
         return QuestionPlan(
             category="overview",
             direct=True,
             tools=_DOC_TOOLS,
             is_followup=is_followup,
+            question_type=question_type,
         )
     if _WORKFLOW_RE.search(lowered):
         return QuestionPlan(
@@ -155,6 +223,7 @@ def classify_question(
             tools=_WORKFLOW_TOOLS,
             symbol_hints=symbol_hints,
             is_followup=is_followup,
+            question_type=detect_question_type(text, fallback_category="workflow"),
         )
     if _DOC_RE.search(lowered) and len(lowered) < _SHORT_QUESTION_MAX:
         return QuestionPlan(
@@ -162,6 +231,7 @@ def classify_question(
             direct=False,
             tools=_DOC_TOOLS,
             is_followup=is_followup,
+            question_type=detect_question_type(text, fallback_category="documentation"),
         )
     if has_symbol or symbol_hints:
         return QuestionPlan(
@@ -170,6 +240,7 @@ def classify_question(
             tools=_SYMBOL_TOOLS,
             symbol_hints=symbol_hints,
             is_followup=is_followup,
+            question_type=detect_question_type(text, fallback_category="symbol"),
         )
     # Broad but ambiguous questions still benefit from tools; short
     # follow-ups reuse conversation context with the full toolset.
@@ -179,6 +250,7 @@ def classify_question(
         tools=_ALL_TOOLS,
         symbol_hints=symbol_hints,
         is_followup=is_followup,
+        question_type=detect_question_type(text, fallback_category="general"),
     )
 
 
